@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -570,46 +571,255 @@ struct UniformGridIndex {
     }
 };
 
+// ----------------------------------------------------------------------------
+// Robust geometric predicates.
+//
+// Shewchuk-style static floating-point filter with an exact fallback: the fast
+// determinant is accepted only when its magnitude exceeds a rigorous forward
+// error bound (Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast
+// Robust Geometric Predicates", 1997, ccwerrboundA / iccerrboundA). Otherwise the
+// determinant is re-evaluated exactly with floating-point expansion arithmetic
+// (error-free TwoSum / TwoProduct transformations), so the returned SIGN is
+// always exact for the given double inputs. Magnitudes are only meaningful as signs.
+// ----------------------------------------------------------------------------
+namespace robust {
+
+constexpr double kEpsilon = 0x1p-53;  // half an ulp of 1.0
+constexpr double kCcwErrBoundA = (3.0 + 16.0 * kEpsilon) * kEpsilon;
+constexpr double kIccErrBoundA = (10.0 + 96.0 * kEpsilon) * kEpsilon;
+
+// Nonoverlapping expansion, components ordered by increasing magnitude.
+using Expansion = std::vector<double>;
+
+inline void twoSum(double a, double b, double& x, double& y) noexcept {
+    x = a + b;
+    const double bVirt = x - a;
+    const double aVirt = x - bVirt;
+    y = (a - aVirt) + (b - bVirt);
+}
+
+inline void twoProduct(double a, double b, double& x, double& y) noexcept {
+    x = a * b;
+    y = std::fma(a, b, -x);  // exact rounding error of a*b (IEEE fused multiply-add)
+}
+
+// GROW-EXPANSION with zero elimination (in place): e <- e + b, exactly.
+void growExpansion(Expansion& e, double b) {
+    double q = b;
+    std::size_t k = 0;
+    for (std::size_t i = 0; i < e.size(); ++i) {
+        double qNew = 0.0;
+        double h = 0.0;
+        twoSum(q, e[i], qNew, h);
+        q = qNew;
+        if (h != 0.0) {
+            e[k++] = h;
+        }
+    }
+    e.resize(k);
+    if (q != 0.0 || e.empty()) {
+        e.push_back(q);
+    }
+}
+
+// COMPRESS (in place): shortens an expansion without changing its value.
+void compressExpansion(Expansion& e) {
+    if (e.size() < 2) {
+        return;
+    }
+    const std::size_t m = e.size();
+    std::size_t bottom = m - 1;
+    double q = e[bottom];
+    for (std::size_t idx = m - 1; idx-- > 0;) {
+        const double eNow = e[idx];
+        const double qNew = q + eNow;
+        const double bVirt = qNew - q;
+        const double low = eNow - bVirt;
+        if (low != 0.0) {
+            e[bottom--] = qNew;
+            q = low;
+        } else {
+            q = qNew;
+        }
+    }
+    std::size_t top = 0;
+    for (std::size_t idx = bottom + 1; idx < m; ++idx) {
+        const double hNow = e[idx];
+        const double qNew = hNow + q;
+        const double bVirt = qNew - hNow;
+        const double low = q - bVirt;
+        if (low != 0.0) {
+            e[top++] = low;
+        }
+        q = qNew;
+    }
+    e[top++] = q;
+    e.resize(top);
+}
+
+Expansion expDiff(double a, double b) {
+    double x = 0.0;
+    double y = 0.0;
+    twoSum(a, -b, x, y);
+    Expansion r;
+    if (y != 0.0) {
+        r.push_back(y);
+    }
+    r.push_back(x);
+    return r;
+}
+
+Expansion expAdd(const Expansion& e, const Expansion& f, double fSign = 1.0) {
+    Expansion r = e;
+    for (double fi : f) {
+        growExpansion(r, fSign * fi);
+    }
+    compressExpansion(r);
+    return r;
+}
+
+Expansion expMul(const Expansion& e, const Expansion& f) {
+    Expansion r;
+    for (double ei : e) {
+        for (double fj : f) {
+            double hi = 0.0;
+            double lo = 0.0;
+            twoProduct(ei, fj, hi, lo);
+            if (lo != 0.0) {
+                growExpansion(r, lo);
+            }
+            growExpansion(r, hi);
+        }
+    }
+    if (r.empty()) {
+        r.push_back(0.0);
+    }
+    compressExpansion(r);
+    return r;
+}
+
+double expSign(const Expansion& e) noexcept {
+    // The largest-magnitude (last) nonzero component carries the sign.
+    for (std::size_t i = e.size(); i-- > 0;) {
+        if (e[i] != 0.0) {
+            return e[i] > 0.0 ? 1.0 : -1.0;
+        }
+    }
+    return 0.0;
+}
+
+double orient2dExact(double ax, double ay, double bx, double by, double cx, double cy) {
+    const Expansion acx = expDiff(ax, cx);
+    const Expansion acy = expDiff(ay, cy);
+    const Expansion bcx = expDiff(bx, cx);
+    const Expansion bcy = expDiff(by, cy);
+    return expSign(expAdd(expMul(acx, bcy), expMul(acy, bcx), -1.0));
+}
+
+// > 0 if (a, b, c) is counter-clockwise, < 0 if clockwise, 0 if exactly collinear.
+double orient2d(double ax, double ay, double bx, double by, double cx, double cy) {
+    const double detLeft = (ax - cx) * (by - cy);
+    const double detRight = (ay - cy) * (bx - cx);
+    const double det = detLeft - detRight;
+    double detSum = 0.0;
+    if (detLeft > 0.0) {
+        if (detRight <= 0.0) {
+            return det;
+        }
+        detSum = detLeft + detRight;
+    } else if (detLeft < 0.0) {
+        if (detRight >= 0.0) {
+            return det;
+        }
+        detSum = -detLeft - detRight;
+    } else {
+        return det;
+    }
+    const double errBound = kCcwErrBoundA * detSum;
+    if (det >= errBound || -det >= errBound) {
+        return det;
+    }
+    return orient2dExact(ax, ay, bx, by, cx, cy);
+}
+
+double incircleExact(double ax, double ay, double bx, double by,
+                     double cx, double cy, double dx, double dy) {
+    const Expansion adx = expDiff(ax, dx);
+    const Expansion ady = expDiff(ay, dy);
+    const Expansion bdx = expDiff(bx, dx);
+    const Expansion bdy = expDiff(by, dy);
+    const Expansion cdx = expDiff(cx, dx);
+    const Expansion cdy = expDiff(cy, dy);
+
+    const Expansion bc = expAdd(expMul(bdx, cdy), expMul(cdx, bdy), -1.0);
+    const Expansion ca = expAdd(expMul(cdx, ady), expMul(adx, cdy), -1.0);
+    const Expansion ab = expAdd(expMul(adx, bdy), expMul(bdx, ady), -1.0);
+    const Expansion aLift = expAdd(expMul(adx, adx), expMul(ady, ady));
+    const Expansion bLift = expAdd(expMul(bdx, bdx), expMul(bdy, bdy));
+    const Expansion cLift = expAdd(expMul(cdx, cdx), expMul(cdy, cdy));
+
+    const Expansion det = expAdd(expAdd(expMul(aLift, bc), expMul(bLift, ca)), expMul(cLift, ab));
+    return expSign(det);
+}
+
+// > 0 if d lies strictly inside the circle through counter-clockwise (a, b, c),
+// < 0 if strictly outside, 0 if exactly cocircular.
+double incircle(double ax, double ay, double bx, double by,
+                double cx, double cy, double dx, double dy) {
+    const double adx = ax - dx;
+    const double bdx = bx - dx;
+    const double cdx = cx - dx;
+    const double ady = ay - dy;
+    const double bdy = by - dy;
+    const double cdy = cy - dy;
+
+    const double bdxcdy = bdx * cdy;
+    const double cdxbdy = cdx * bdy;
+    const double aLift = adx * adx + ady * ady;
+    const double cdxady = cdx * ady;
+    const double adxcdy = adx * cdy;
+    const double bLift = bdx * bdx + bdy * bdy;
+    const double adxbdy = adx * bdy;
+    const double bdxady = bdx * ady;
+    const double cLift = cdx * cdx + cdy * cdy;
+
+    const double det = aLift * (bdxcdy - cdxbdy) +
+                       bLift * (cdxady - adxcdy) +
+                       cLift * (adxbdy - bdxady);
+    const double permanent = (std::abs(bdxcdy) + std::abs(cdxbdy)) * aLift +
+                             (std::abs(cdxady) + std::abs(adxcdy)) * bLift +
+                             (std::abs(adxbdy) + std::abs(bdxady)) * cLift;
+    const double errBound = kIccErrBoundA * permanent;
+    if (det > errBound || -det > errBound) {
+        return det;
+    }
+    return incircleExact(ax, ay, bx, by, cx, cy, dx, dy);
+}
+
+}  // namespace robust
+
 double orient2d(const TinVertex& a, const TinVertex& b, const TinVertex& c) {
-    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    return robust::orient2d(a.x, a.y, b.x, b.y, c.x, c.y);
 }
 
 bool inCircleCCW(const TinVertex& a, const TinVertex& b, const TinVertex& c, const TinVertex& p) {
-    // Assumes triangle (a, b, c) is oriented CCW (orient2d > 0).
-    // Returns true if p is strictly inside the circumcircle of (a, b, c).
-    const double ax = a.x - p.x;
-    const double ay = a.y - p.y;
-    const double bx = b.x - p.x;
-    const double by = b.y - p.y;
-    const double cx = c.x - p.x;
-    const double cy = c.y - p.y;
-
-    const double a2 = ax * ax + ay * ay;
-    const double b2 = bx * bx + by * by;
-    const double c2 = cx * cx + cy * cy;
-
-    const double det = ax * (by * c2 - b2 * cy)
-                     - ay * (bx * c2 - b2 * cx)
-                     + a2 * (bx * cy - by * cx);
-
-    const double scale = std::max({a2 * a2, b2 * b2, c2 * c2, 1.0});
-    return det > 1e-12 * scale;
+    // Assumes triangle (a, b, c) is oriented CCW. True iff p is strictly inside its circumcircle.
+    return robust::incircle(a.x, a.y, b.x, b.y, c.x, c.y, p.x, p.y) > 0.0;
 }
 
+int signOf(double v) noexcept {
+    return (v > 0.0) ? 1 : ((v < 0.0) ? -1 : 0);
+}
+
+// Exact proper crossing of segments ab and cd (interiors intersect in one point,
+// no endpoint lies on the other segment).
 bool edgesProperlyCrossTin(const TinVertex& a, const TinVertex& b,
                            const TinVertex& c, const TinVertex& d) {
-    const double o1 = orient2d(a, b, c);
-    const double o2 = orient2d(a, b, d);
-    const double o3 = orient2d(c, d, a);
-    const double o4 = orient2d(c, d, b);
-
-    const double lenAB = std::max(std::hypot(b.x - a.x, b.y - a.y), 1.0);
-    const double lenCD = std::max(std::hypot(d.x - c.x, d.y - c.y), 1.0);
-    const double t1 = 1e-10 * lenAB;
-    const double t2 = 1e-10 * lenCD;
-
-    return ((o1 > t1 && o2 < -t1) || (o1 < -t1 && o2 > t1)) &&
-           ((o3 > t2 && o4 < -t2) || (o3 < -t2 && o4 > t2));
+    const int o1 = signOf(orient2d(a, b, c));
+    const int o2 = signOf(orient2d(a, b, d));
+    const int o3 = signOf(orient2d(c, d, a));
+    const int o4 = signOf(orient2d(c, d, b));
+    return o1 * o2 < 0 && o3 * o4 < 0;
 }
 
 int findEdgeSlot(const BwTriangle& tri, int u, int v) noexcept {
@@ -631,6 +841,813 @@ int oppositeVertexBw(const BwTriangle& tri, int u, int v) noexcept {
     }
     return -1;
 }
+
+// ----------------------------------------------------------------------------
+// Incremental constrained Delaunay triangulation with exact predicates.
+//
+// * Bowyer-Watson insertion over a triangulation that is closed with "ghost"
+//   triangles (one symbolic vertex at infinity per hull edge, Cheng/Dey/Shewchuk,
+//   "Delaunay Mesh Generation", ch. 3) instead of a finite super-triangle, so no
+//   artificial far-away vertex can take part in an in-circle test. A ghost triangle
+//   (x, y, G) conflicts with p iff p lies strictly left of x->y (outside the hull) or
+//   on the open segment xy.
+// * The cavity is validated (single boundary cycle, no interior vertex, every real
+//   boundary edge strictly visible from p) before the mesh is touched. If validation
+//   ever fails, the point is inserted by splitting the triangle(s) whose closure
+//   contains it and restoring the Delaunay property with Lawson flips. A vertex that
+//   still cannot be inserted is reported (never silently skipped).
+// * Constraint segments are recovered by edge flipping (Sloan), followed by Lawson
+//   restoration of the newly created non-constraint edges.
+// ----------------------------------------------------------------------------
+class RobustCdt {
+public:
+    explicit RobustCdt(std::vector<TinVertex> pts)
+        : pts_(std::move(pts)),
+          numReal_(static_cast<int>(pts_.size())),
+          ghost_(static_cast<int>(pts_.size())) {
+        pts_.push_back(TinVertex{});  // placeholder for the ghost vertex (never evaluated)
+        vertexTri_.assign(pts_.size(), -1);
+        inserted_.assign(pts_.size(), false);
+        cycleNext_.assign(pts_.size(), -1);
+        double minX = 0.0;
+        double minY = 0.0;
+        double maxX = 0.0;
+        double maxY = 0.0;
+        for (int i = 0; i < numReal_; ++i) {
+            const TinVertex& p = P(i);
+            if (i == 0) {
+                minX = maxX = p.x;
+                minY = maxY = p.y;
+            } else {
+                minX = std::min(minX, p.x);
+                maxX = std::max(maxX, p.x);
+                minY = std::min(minY, p.y);
+                maxY = std::max(maxY, p.y);
+            }
+        }
+        hintMinX_ = minX;
+        hintMinY_ = minY;
+        hintSpanX_ = std::max(maxX - minX, 1e-6);
+        hintSpanY_ = std::max(maxY - minY, 1e-6);
+        hintGrid_.assign(static_cast<std::size_t>(kHintDim * kHintDim), -1);
+    }
+
+    // Inserts all real vertices in the given order. Returns false when the input is
+    // exactly collinear (no 2D triangulation exists).
+    bool triangulate(const std::vector<int>& order) {
+        int i0 = -1;
+        int i1 = -1;
+        int i2 = -1;
+        for (int idx : order) {
+            if (i0 < 0) {
+                i0 = idx;
+            } else if (i1 < 0) {
+                if (P(idx).x != P(i0).x || P(idx).y != P(i0).y) {
+                    i1 = idx;
+                }
+            } else if (orient(i0, i1, idx) != 0) {
+                i2 = idx;
+                break;
+            }
+        }
+        if (i2 < 0) {
+            return false;
+        }
+        if (orient(i0, i1, i2) < 0) {
+            std::swap(i1, i2);
+        }
+        createInitialTriangle(i0, i1, i2);
+
+        for (int p : order) {
+            if (p == i0 || p == i1 || p == i2) {
+                continue;
+            }
+            if (!insertVertex(p)) {
+                uninserted_.push_back(p);
+            }
+        }
+        std::sort(uninserted_.begin(), uninserted_.end());
+        return true;
+    }
+
+    void recoverConstraints(const std::vector<TinEdge>& constraints,
+                            const std::set<TinEdge>& constraintSet) {
+        constraintSet_ = &constraintSet;
+        for (const TinEdge& ce : constraints) {
+            if (!isInserted(ce.a) || !isInserted(ce.b) || !recoverConstraint(ce)) {
+                unrecovered_.push_back(ce);
+            }
+        }
+        constraintSet_ = nullptr;
+    }
+
+    [[nodiscard]] std::vector<TinTriangle> realTriangles() const {
+        std::vector<TinTriangle> out;
+        out.reserve(tris_.size());
+        for (const auto& t : tris_) {
+            if (!t.alive || isGhostTri(t)) {
+                continue;
+            }
+            if (orient(t.v[0], t.v[1], t.v[2]) <= 0) {
+                continue;  // cannot happen with exact predicates; defensive
+            }
+            out.push_back(TinTriangle{{t.v[0], t.v[1], t.v[2]}});
+        }
+        return out;
+    }
+
+    [[nodiscard]] const std::vector<int>& uninsertedVertices() const noexcept { return uninserted_; }
+    [[nodiscard]] const std::vector<TinEdge>& unrecoveredConstraints() const noexcept { return unrecovered_; }
+    [[nodiscard]] int fallbackInsertions() const noexcept { return fallbackInsertions_; }
+
+private:
+    static constexpr int kHintDim = 64;
+
+    std::vector<TinVertex> pts_;
+    int numReal_ = 0;
+    int ghost_ = -1;
+    std::vector<BwTriangle> tris_;
+    std::vector<int> freeList_;
+    std::vector<int> vertexTri_;
+    std::vector<bool> inserted_;
+    std::vector<int> uninserted_;
+    std::vector<TinEdge> unrecovered_;
+    int fallbackInsertions_ = 0;
+    const std::set<TinEdge>* constraintSet_ = nullptr;
+
+    // Scratch buffers reused across insertions.
+    std::vector<int> stamp_;
+    int curStamp_ = 0;
+    std::vector<int> cavity_;
+    struct BoundaryEdge {
+        int u;
+        int w;
+        int outerNb;
+    };
+    std::vector<BoundaryEdge> boundary_;
+    std::vector<int> cycleNext_;  // per-vertex scratch: boundary edge index starting at u
+
+    std::vector<int> hintGrid_;
+    double hintMinX_ = 0.0;
+    double hintMinY_ = 0.0;
+    double hintSpanX_ = 1.0;
+    double hintSpanY_ = 1.0;
+    int lastTri_ = 0;
+
+    [[nodiscard]] const TinVertex& P(int i) const { return pts_[static_cast<std::size_t>(i)]; }
+    [[nodiscard]] BwTriangle& T(int i) { return tris_[static_cast<std::size_t>(i)]; }
+    [[nodiscard]] const BwTriangle& T(int i) const { return tris_[static_cast<std::size_t>(i)]; }
+
+    [[nodiscard]] int orient(int a, int b, int c) const {
+        return signOf(orient2d(P(a), P(b), P(c)));
+    }
+
+    [[nodiscard]] bool isGhostTri(const BwTriangle& t) const noexcept {
+        return t.v[0] == ghost_ || t.v[1] == ghost_ || t.v[2] == ghost_;
+    }
+
+    [[nodiscard]] bool isInserted(int v) const {
+        return v >= 0 && v < numReal_ && inserted_[static_cast<std::size_t>(v)];
+    }
+
+    [[nodiscard]] static int indexOf(const BwTriangle& t, int v) noexcept {
+        for (int i = 0; i < 3; ++i) {
+            if (t.v[i] == v) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    [[nodiscard]] static bool contains(const BwTriangle& t, int v) noexcept {
+        return t.v[0] == v || t.v[1] == v || t.v[2] == v;
+    }
+
+    // p strictly between x and y, given that the three are exactly collinear.
+    [[nodiscard]] bool strictlyBetween(int x, int y, int p) const {
+        const TinVertex& a = P(x);
+        const TinVertex& b = P(y);
+        const TinVertex& c = P(p);
+        if (a.x != b.x) {
+            return (c.x > std::min(a.x, b.x)) && (c.x < std::max(a.x, b.x));
+        }
+        return (c.y > std::min(a.y, b.y)) && (c.y < std::max(a.y, b.y));
+    }
+
+    [[nodiscard]] bool inConflict(int tIdx, int p) const {
+        const BwTriangle& t = T(tIdx);
+        const int gi = indexOf(t, ghost_);
+        if (gi >= 0) {
+            const int x = t.v[(gi + 1) % 3];
+            const int y = t.v[(gi + 2) % 3];
+            const int o = orient(x, y, p);
+            if (o != 0) {
+                return o > 0;
+            }
+            return strictlyBetween(x, y, p);
+        }
+        return inCircleCCW(P(t.v[0]), P(t.v[1]), P(t.v[2]), P(p));
+    }
+
+    std::size_t hintCell(const TinVertex& p) const {
+        const int c = std::clamp(
+            static_cast<int>(std::floor((p.x - hintMinX_) / hintSpanX_ * kHintDim)), 0, kHintDim - 1);
+        const int r = std::clamp(
+            static_cast<int>(std::floor((p.y - hintMinY_) / hintSpanY_ * kHintDim)), 0, kHintDim - 1);
+        return static_cast<std::size_t>(r) * static_cast<std::size_t>(kHintDim) +
+               static_cast<std::size_t>(c);
+    }
+
+    int allocTri(int v0, int v1, int v2) {
+        int idx = -1;
+        if (!freeList_.empty()) {
+            idx = freeList_.back();
+            freeList_.pop_back();
+            T(idx) = BwTriangle{{v0, v1, v2}, {-1, -1, -1}, true};
+        } else {
+            idx = static_cast<int>(tris_.size());
+            tris_.push_back(BwTriangle{{v0, v1, v2}, {-1, -1, -1}, true});
+        }
+        return idx;
+    }
+
+    void setNeighborAcrossEdge(int targetTri, int u, int w, int newNb) {
+        if (targetTri < 0) {
+            return;
+        }
+        const int slot = findEdgeSlot(T(targetTri), u, w);
+        if (slot >= 0) {
+            T(targetTri).adj[slot] = newNb;
+        }
+    }
+
+    void createInitialTriangle(int a, int b, int c) {
+        // Real CCW triangle plus one ghost triangle (w, u, G) per directed edge u->w.
+        const int t0 = allocTri(a, b, c);
+        int ghosts[3] = {-1, -1, -1};
+        for (int e = 0; e < 3; ++e) {
+            const int u = T(t0).v[e];
+            const int w = T(t0).v[(e + 1) % 3];
+            ghosts[e] = allocTri(w, u, ghost_);
+            T(t0).adj[e] = ghosts[e];
+            T(ghosts[e]).adj[0] = t0;
+        }
+        for (int e = 0; e < 3; ++e) {
+            // Ghost e = (w, u, G): edge 1 = (u, G) is shared with the ghost of the previous
+            // real edge (s -> u), which is (u, s, G) and owns (G, u) as its edge 2.
+            const int prev = (e + 2) % 3;
+            T(ghosts[e]).adj[1] = ghosts[prev];
+            T(ghosts[prev]).adj[2] = ghosts[e];
+        }
+        for (int v : {a, b, c}) {
+            vertexTri_[static_cast<std::size_t>(v)] = t0;
+            inserted_[static_cast<std::size_t>(v)] = true;
+        }
+        vertexTri_[static_cast<std::size_t>(ghost_)] = ghosts[0];
+        lastTri_ = t0;
+        for (auto& h : hintGrid_) {
+            h = t0;
+        }
+    }
+
+    int anyAliveTri() const {
+        for (std::size_t i = 0; i < tris_.size(); ++i) {
+            if (tris_[i].alive) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+    // Visibility walk. Returns a real triangle whose closure contains p, or a ghost
+    // triangle in conflict with p (p outside the current hull).
+    int locate(int p) {
+        int cur = hintGrid_[hintCell(P(p))];
+        if (cur < 0 || cur >= static_cast<int>(tris_.size()) || !T(cur).alive) {
+            cur = lastTri_;
+        }
+        if (cur < 0 || cur >= static_cast<int>(tris_.size()) || !T(cur).alive) {
+            cur = anyAliveTri();
+        }
+        if (cur < 0) {
+            return -1;
+        }
+        const std::size_t maxSteps = 4 * tris_.size() + 64;
+        int rot = 0;
+        for (std::size_t step = 0; step < maxSteps; ++step) {
+            const BwTriangle& t = T(cur);
+            const int gi = indexOf(t, ghost_);
+            if (gi >= 0) {
+                const int x = t.v[(gi + 1) % 3];
+                const int y = t.v[(gi + 2) % 3];
+                if (orient(x, y, p) > 0) {
+                    return cur;
+                }
+                cur = t.adj[(gi + 1) % 3];  // step into the real triangle across x->y
+                if (cur < 0) {
+                    break;
+                }
+                continue;
+            }
+            int next = -1;
+            for (int k = 0; k < 3; ++k) {
+                const int e = (k + rot) % 3;
+                if (orient(t.v[e], t.v[(e + 1) % 3], p) < 0) {
+                    next = t.adj[e];
+                    break;
+                }
+            }
+            rot = (rot + 1) % 3;
+            if (next < 0) {
+                return cur;
+            }
+            cur = next;
+        }
+        // Defensive exhaustive search (only reachable on a corrupted walk).
+        for (std::size_t i = 0; i < tris_.size(); ++i) {
+            const BwTriangle& t = tris_[i];
+            if (!t.alive || isGhostTri(t)) {
+                continue;
+            }
+            if (orient(t.v[0], t.v[1], p) >= 0 && orient(t.v[1], t.v[2], p) >= 0 &&
+                orient(t.v[2], t.v[0], p) >= 0) {
+                return static_cast<int>(i);
+            }
+        }
+        for (std::size_t i = 0; i < tris_.size(); ++i) {
+            if (tris_[i].alive && isGhostTri(tris_[i]) && inConflict(static_cast<int>(i), p)) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+    void nextStamp() {
+        if (stamp_.size() < tris_.size()) {
+            stamp_.resize(tris_.size(), 0);
+        }
+        ++curStamp_;
+    }
+
+    bool isStamped(int tIdx) const {
+        return static_cast<std::size_t>(tIdx) < stamp_.size() &&
+               stamp_[static_cast<std::size_t>(tIdx)] == curStamp_;
+    }
+
+    void markStamped(int tIdx) {
+        if (static_cast<std::size_t>(tIdx) >= stamp_.size()) {
+            stamp_.resize(static_cast<std::size_t>(tIdx) + 1, 0);
+        }
+        stamp_[static_cast<std::size_t>(tIdx)] = curStamp_;
+    }
+
+    void collectBoundary() {
+        boundary_.clear();
+        for (int tIdx : cavity_) {
+            const BwTriangle& t = T(tIdx);
+            for (int e = 0; e < 3; ++e) {
+                const int nb = t.adj[e];
+                if (nb < 0 || !isStamped(nb)) {
+                    boundary_.push_back(BoundaryEdge{t.v[e], t.v[(e + 1) % 3], nb});
+                }
+            }
+        }
+    }
+
+    // A cavity is valid when its boundary is one simple cycle, it has no interior
+    // vertex (|T| = |B| - 2) and every real boundary edge is strictly visible from p.
+    bool cavityIsValid(int p) {
+        const std::size_t nb = boundary_.size();
+        if (nb < 3 || cavity_.size() + 2 != nb) {
+            return false;
+        }
+        bool ok = true;
+        for (std::size_t i = 0; i < nb && ok; ++i) {
+            const auto& be = boundary_[i];
+            if (be.u == p || be.w == p) {
+                ok = false;  // p coincides with a cavity vertex
+                break;
+            }
+            if (be.u != ghost_ && be.w != ghost_ && orient(be.u, be.w, p) <= 0) {
+                ok = false;
+                break;
+            }
+            auto& slot = cycleNext_[static_cast<std::size_t>(be.u)];
+            if (slot >= 0) {
+                ok = false;  // vertex visited twice: not a simple cycle
+                break;
+            }
+            slot = static_cast<int>(i);
+        }
+        if (ok) {
+            std::size_t steps = 0;
+            int cur = 0;
+            do {
+                const int w = boundary_[static_cast<std::size_t>(cur)].w;
+                cur = cycleNext_[static_cast<std::size_t>(w)];
+                ++steps;
+            } while (cur > 0 && steps <= nb);
+            ok = (cur == 0 && steps == nb);
+        }
+        for (const auto& be : boundary_) {
+            cycleNext_[static_cast<std::size_t>(be.u)] = -1;
+        }
+        return ok;
+    }
+
+    // Replaces the (validated) cavity by the fan of triangles (u, w, p).
+    void retriangulateCavity(int p, std::vector<int>* newTris) {
+        for (int tIdx : cavity_) {
+            T(tIdx).alive = false;
+            freeList_.push_back(tIdx);
+        }
+        // cycleNext_ scratch: vertex -> new triangle whose edge 1 is (vertex, p) ... and
+        // whose edge 2 is (p, vertex); match them through the boundary cycle.
+        std::vector<int> created;
+        created.reserve(boundary_.size());
+        for (const auto& be : boundary_) {
+            const int nt = allocTri(be.u, be.w, p);
+            created.push_back(nt);
+            T(nt).adj[0] = be.outerNb;
+            if (be.outerNb >= 0) {
+                setNeighborAcrossEdge(be.outerNb, be.w, be.u, nt);
+            }
+            cycleNext_[static_cast<std::size_t>(be.u)] = nt;  // triangle whose edge 2 is (p, u)
+            vertexTri_[static_cast<std::size_t>(be.u)] = nt;
+            vertexTri_[static_cast<std::size_t>(be.w)] = nt;
+        }
+        for (std::size_t i = 0; i < boundary_.size(); ++i) {
+            const int nt = created[i];
+            const int other = cycleNext_[static_cast<std::size_t>(boundary_[i].w)];
+            // nt's edge 1 is (w, p); `other` has edge 2 = (p, w).
+            T(nt).adj[1] = other;
+            if (other >= 0) {
+                T(other).adj[2] = nt;
+            }
+        }
+        for (const auto& be : boundary_) {
+            cycleNext_[static_cast<std::size_t>(be.u)] = -1;
+        }
+        vertexTri_[static_cast<std::size_t>(p)] = created.front();
+        inserted_[static_cast<std::size_t>(p)] = true;
+        for (int nt : created) {
+            if (!isGhostTri(T(nt))) {
+                lastTri_ = nt;
+                hintGrid_[hintCell(P(p))] = nt;
+                break;
+            }
+        }
+        if (newTris != nullptr) {
+            *newTris = std::move(created);
+        }
+    }
+
+    bool insertVertex(int p) {
+        const int seed = locate(p);
+        if (seed < 0) {
+            return false;
+        }
+        // Exact duplicate of an existing vertex (cannot normally happen after merging).
+        for (int v : T(seed).v) {
+            if (v != ghost_ && P(v).x == P(p).x && P(v).y == P(p).y) {
+                return false;
+            }
+        }
+
+        nextStamp();
+        cavity_.clear();
+        if (inConflict(seed, p)) {
+            markStamped(seed);
+            cavity_.push_back(seed);
+            for (std::size_t q = 0; q < cavity_.size(); ++q) {
+                const BwTriangle t = T(cavity_[q]);
+                for (int e = 0; e < 3; ++e) {
+                    const int nb = t.adj[e];
+                    if (nb >= 0 && T(nb).alive && !isStamped(nb) && inConflict(nb, p)) {
+                        markStamped(nb);
+                        cavity_.push_back(nb);
+                    }
+                }
+            }
+            collectBoundary();
+            if (cavityIsValid(p)) {
+                retriangulateCavity(p, nullptr);
+                return true;
+            }
+        }
+        return fallbackInsert(p, seed);
+    }
+
+    // Splits the triangle(s) whose closure contains p (or, outside the hull, the
+    // ghost triangles strictly visible from p), then restores Delaunay by Lawson flips.
+    bool fallbackInsert(int p, int seed) {
+        nextStamp();
+        cavity_.clear();
+        markStamped(seed);
+        cavity_.push_back(seed);
+        if (isGhostTri(T(seed))) {
+            for (std::size_t q = 0; q < cavity_.size(); ++q) {
+                const BwTriangle t = T(cavity_[q]);
+                for (int e = 0; e < 3; ++e) {
+                    const int nb = t.adj[e];
+                    if (nb < 0 || !T(nb).alive || isStamped(nb) || !isGhostTri(T(nb))) {
+                        continue;
+                    }
+                    const BwTriangle& g = T(nb);
+                    const int gi = indexOf(g, ghost_);
+                    if (orient(g.v[(gi + 1) % 3], g.v[(gi + 2) % 3], p) > 0) {
+                        markStamped(nb);
+                        cavity_.push_back(nb);
+                    }
+                }
+            }
+        } else {
+            const BwTriangle t = T(seed);
+            for (int e = 0; e < 3; ++e) {
+                if (orient(t.v[e], t.v[(e + 1) % 3], p) == 0 && t.adj[e] >= 0 && !isStamped(t.adj[e])) {
+                    markStamped(t.adj[e]);
+                    cavity_.push_back(t.adj[e]);
+                }
+            }
+        }
+        collectBoundary();
+        if (!cavityIsValid(p)) {
+            return false;
+        }
+        std::vector<int> created;
+        retriangulateCavity(p, &created);
+        ++fallbackInsertions_;
+        legalizeAround(p, created);
+        return true;
+    }
+
+    [[nodiscard]] bool isConstraintEdge(int a, int b) const {
+        return constraintSet_ != nullptr && constraintSet_->contains(TinEdge(a, b));
+    }
+
+    // Strictly convex quadrilateral with diagonal ab and opposite vertices c, d.
+    [[nodiscard]] bool isStrictlyConvexQuad(int a, int b, int c, int d) const {
+        if (a == ghost_ || b == ghost_ || c == ghost_ || d == ghost_) {
+            return false;
+        }
+        return orient(c, d, a) * orient(c, d, b) < 0 && orient(a, b, c) * orient(a, b, d) < 0;
+    }
+
+    // Flips the edge shared by t1 and t2. Returns the new diagonal (c, d) or (-1, -1).
+    std::pair<int, int> flip(int t1, int t2) {
+        const int e = [&]() {
+            for (int k = 0; k < 3; ++k) {
+                if (T(t1).adj[k] == t2) {
+                    return k;
+                }
+            }
+            return -1;
+        }();
+        if (e < 0) {
+            return {-1, -1};
+        }
+        const BwTriangle o1 = T(t1);
+        const BwTriangle o2 = T(t2);
+        const int a = o1.v[e];
+        const int b = o1.v[(e + 1) % 3];
+        const int c = o1.v[(e + 2) % 3];
+        const int d = oppositeVertexBw(o2, a, b);
+        if (d < 0 || findEdgeSlot(o2, a, b) < 0) {
+            return {-1, -1};
+        }
+        const auto nbOf = [](const BwTriangle& t, int u, int w) {
+            const int s = findEdgeSlot(t, u, w);
+            return s >= 0 ? t.adj[s] : -1;
+        };
+        const int nBC = nbOf(o1, b, c);
+        const int nCA = nbOf(o1, c, a);
+        const int nAD = nbOf(o2, a, d);
+        const int nDB = nbOf(o2, d, b);
+        // (a, b, c) CCW and (b, a, d) CCW -> quad a, d, b, c is CCW.
+        T(t1) = BwTriangle{{c, a, d}, {nCA, nAD, t2}, true};
+        T(t2) = BwTriangle{{d, b, c}, {nDB, nBC, t1}, true};
+        setNeighborAcrossEdge(nAD, a, d, t1);
+        setNeighborAcrossEdge(nBC, b, c, t2);
+        vertexTri_[static_cast<std::size_t>(a)] = t1;
+        vertexTri_[static_cast<std::size_t>(c)] = t1;
+        vertexTri_[static_cast<std::size_t>(d)] = t1;
+        vertexTri_[static_cast<std::size_t>(b)] = t2;
+        return {c, d};
+    }
+
+    // Lawson legalization of the edges opposite the newly inserted vertex p.
+    void legalizeAround(int p, std::vector<int> stack) {
+        std::size_t guard = 0;
+        const std::size_t maxIter = 64 * tris_.size() + 1024;
+        while (!stack.empty() && guard++ < maxIter) {
+            const int t = stack.back();
+            stack.pop_back();
+            if (!T(t).alive) {
+                continue;
+            }
+            const int ip = indexOf(T(t), p);
+            if (ip < 0) {
+                continue;
+            }
+            const int x = T(t).v[(ip + 1) % 3];
+            const int y = T(t).v[(ip + 2) % 3];
+            if (x == ghost_ || y == ghost_ || isConstraintEdge(x, y)) {
+                continue;
+            }
+            const int nb = T(t).adj[(ip + 1) % 3];
+            if (nb < 0 || !T(nb).alive || isGhostTri(T(nb))) {
+                continue;
+            }
+            const int d = oppositeVertexBw(T(nb), x, y);
+            if (d < 0 || !inConflict(nb, p) || !isStrictlyConvexQuad(x, y, p, d)) {
+                continue;
+            }
+            if (flip(t, nb).first < 0) {
+                continue;
+            }
+            stack.push_back(t);
+            stack.push_back(nb);
+        }
+    }
+
+    int findAliveTriForVertex(int v) {
+        const int hint = vertexTri_[static_cast<std::size_t>(v)];
+        if (hint >= 0 && hint < static_cast<int>(tris_.size()) && T(hint).alive &&
+            contains(T(hint), v)) {
+            return hint;
+        }
+        // Defensive: vertexTri_ is maintained by every mesh update, so this scan
+        // should never run.
+        for (std::size_t i = 0; i < tris_.size(); ++i) {
+            if (tris_[i].alive && contains(tris_[i], v)) {
+                vertexTri_[static_cast<std::size_t>(v)] = static_cast<int>(i);
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+    // Triangles around vertex a (rotation through adjacency).
+    void fanAround(int a, std::vector<int>& fan) {
+        fan.clear();
+        const int start = findAliveTriForVertex(a);
+        if (start < 0) {
+            return;
+        }
+        int cur = start;
+        do {
+            fan.push_back(cur);
+            const BwTriangle& t = T(cur);
+            const int ia = indexOf(t, a);
+            // Edge (prev vertex -> a) is edge index (ia + 2) % 3; rotate across it.
+            cur = t.adj[(ia + 2) % 3];
+        } while (cur >= 0 && cur != start && fan.size() <= tris_.size());
+    }
+
+    std::pair<int, int> findTrianglesSharingEdge(int a, int b) {
+        std::vector<int> fan;
+        fanAround(a, fan);
+        for (int ti : fan) {
+            const int slot = findEdgeSlot(T(ti), a, b);
+            if (slot >= 0) {
+                return {ti, T(ti).adj[slot]};
+            }
+        }
+        return {-1, -1};
+    }
+
+    bool edgeExists(int a, int b) { return findTrianglesSharingEdge(a, b).first >= 0; }
+
+    bool recoverConstraint(const TinEdge& ce) {
+        if (edgeExists(ce.a, ce.b)) {
+            return true;
+        }
+        const TinVertex& pa = P(ce.a);
+        const TinVertex& pb = P(ce.b);
+
+        // Collect the edges properly crossed by segment a-b by walking from a to b.
+        std::deque<TinEdge> crossing;
+        {
+            std::vector<int> fan;
+            fanAround(ce.a, fan);
+            int curTri = -1;
+            int cu = -1;
+            int cw = -1;
+            for (int ti : fan) {
+                const BwTriangle& t = T(ti);
+                if (isGhostTri(t)) {
+                    continue;
+                }
+                const int ia = indexOf(t, ce.a);
+                const int u = t.v[(ia + 1) % 3];
+                const int w = t.v[(ia + 2) % 3];
+                if (edgesProperlyCrossTin(pa, pb, P(u), P(w))) {
+                    curTri = ti;
+                    cu = u;
+                    cw = w;
+                    break;
+                }
+            }
+            std::size_t guard = 0;
+            while (curTri >= 0 && guard++ <= tris_.size()) {
+                crossing.emplace_back(cu, cw);
+                const int slot = findEdgeSlot(T(curTri), cu, cw);
+                const int next = (slot >= 0) ? T(curTri).adj[slot] : -1;
+                if (next < 0 || !T(next).alive || isGhostTri(T(next))) {
+                    return false;
+                }
+                const BwTriangle& nt = T(next);
+                if (contains(nt, ce.b)) {
+                    break;
+                }
+                const TinEdge prevEdge(cu, cw);
+                curTri = -1;
+                for (int e = 0; e < 3; ++e) {
+                    const int u = nt.v[e];
+                    const int w = nt.v[(e + 1) % 3];
+                    if (TinEdge(u, w) == prevEdge) {
+                        continue;
+                    }
+                    if (edgesProperlyCrossTin(pa, pb, P(u), P(w))) {
+                        curTri = next;
+                        cu = u;
+                        cw = w;
+                        break;
+                    }
+                }
+                if (curTri < 0) {
+                    return false;  // segment passes exactly through a vertex
+                }
+            }
+            if (crossing.empty()) {
+                return false;
+            }
+        }
+
+        std::vector<TinEdge> newlyCreated;
+        const std::size_t maxFlipSteps =
+            std::max<std::size_t>(crossing.size() * crossing.size() * 4 + 64, 256);
+        std::size_t steps = 0;
+        while (!crossing.empty() && steps++ < maxFlipSteps) {
+            const TinEdge e = crossing.front();
+            crossing.pop_front();
+            const auto [t1, t2] = findTrianglesSharingEdge(e.a, e.b);
+            if (t1 < 0 || t2 < 0) {
+                continue;
+            }
+            const int c = oppositeVertexBw(T(t1), e.a, e.b);
+            const int d = oppositeVertexBw(T(t2), e.a, e.b);
+            if (c < 0 || d < 0 || !isStrictlyConvexQuad(e.a, e.b, c, d)) {
+                crossing.push_back(e);
+                continue;
+            }
+            const auto [nc, nd] = flip(t1, t2);
+            if (nc < 0) {
+                crossing.push_back(e);
+                continue;
+            }
+            const TinEdge newEdge(nc, nd);
+            if (edgesProperlyCrossTin(pa, pb, P(nc), P(nd))) {
+                crossing.push_back(newEdge);
+            } else if (!(newEdge == ce)) {
+                newlyCreated.push_back(newEdge);
+            }
+        }
+        if (!edgeExists(ce.a, ce.b)) {
+            return false;
+        }
+
+        // Restore the (constrained) Delaunay property on the newly created edges.
+        bool swapped = true;
+        int pass = 0;
+        while (swapped && pass++ < 64) {
+            swapped = false;
+            for (auto& ne : newlyCreated) {
+                if (isConstraintEdge(ne.a, ne.b)) {
+                    continue;
+                }
+                const auto [t1, t2] = findTrianglesSharingEdge(ne.a, ne.b);
+                if (t1 < 0 || t2 < 0 || isGhostTri(T(t1)) || isGhostTri(T(t2))) {
+                    continue;
+                }
+                const int c = oppositeVertexBw(T(t1), ne.a, ne.b);
+                const int d = oppositeVertexBw(T(t2), ne.a, ne.b);
+                if (c < 0 || d < 0 || !isStrictlyConvexQuad(ne.a, ne.b, c, d)) {
+                    continue;
+                }
+                const BwTriangle& bt1 = T(t1);
+                if (inCircleCCW(P(bt1.v[0]), P(bt1.v[1]), P(bt1.v[2]), P(d))) {
+                    const auto [nc, nd] = flip(t1, t2);
+                    if (nc >= 0) {
+                        ne = TinEdge(nc, nd);
+                        swapped = true;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+};
 
 // Deterministic terrain geometry fingerprint for TIN caching inside TerrainEngine.
 struct TerrainFingerprint {
@@ -894,7 +1911,6 @@ public:
                                           t1 * (tin.worldVertices_[e1.b].z - tin.worldVertices_[e1.a].z);
                         const double z2 = tin.worldVertices_[e2.a].z +
                                           t2 * (tin.worldVertices_[e2.b].z - tin.worldVertices_[e2.a].z);
-                        const double zAvg = 0.5 * (z1 + z2);
 
                         int ixIdx = -1;
                         for (int k : {e1.a, e1.b, e2.a, e2.b}) {
@@ -905,9 +1921,17 @@ public:
                             }
                         }
                         if (ixIdx < 0) {
-                            ixIdx = addOrMergeVertex(ix, zAvg);
+                            // METHODS §5.2 rule 2: each crossing contour contributes its own
+                            // interpolated elevation to the (possibly pre-existing) vertex mean.
+                            ixIdx = addOrMergeVertex(ix, z1);
+                            auto& rv = rawVertices[static_cast<std::size_t>(ixIdx)];
+                            rv.zSum += z2;
+                            rv.count += 1;
+                            const Point3D merged{rv.x, rv.y, rv.zSum / static_cast<double>(rv.count)};
                             if (static_cast<std::size_t>(ixIdx) >= tin.worldVertices_.size()) {
-                                tin.worldVertices_.push_back(Point3D{ix.x, ix.y, zAvg});
+                                tin.worldVertices_.push_back(merged);
+                            } else {
+                                tin.worldVertices_[static_cast<std::size_t>(ixIdx)].z = merged.z;
                             }
                         }
                         const int e1a = e1.a;
@@ -1045,140 +2069,12 @@ public:
 
         tin.originX_ = 0.5 * (minX + maxX);
         tin.originY_ = 0.5 * (minY + maxY);
-        const double dMax = std::max({maxX - minX, maxY - minY, 1.0});
 
         std::vector<TinVertex> pts;
-        pts.reserve(numReal + 3);
+        pts.reserve(numReal + 1);
         for (const auto& v : tin.worldVertices_) {
             pts.push_back(TinVertex{v.x - tin.originX_, v.y - tin.originY_, v.z});
         }
-
-        // Add super-triangle vertices in CCW order.
-        const int s0 = static_cast<int>(numReal);
-        const int s1 = static_cast<int>(numReal) + 1;
-        const int s2 = static_cast<int>(numReal) + 2;
-        pts.push_back(TinVertex{-20.0 * dMax, -10.0 * dMax, 0.0});
-        pts.push_back(TinVertex{20.0 * dMax, -10.0 * dMax, 0.0});
-        pts.push_back(TinVertex{0.0, 20.0 * dMax, 0.0});
-
-        std::vector<BwTriangle> tris;
-        tris.reserve(numReal * 2 + 16);
-        tris.push_back(BwTriangle{{s0, s1, s2}, {-1, -1, -1}, true});
-        std::vector<int> freeList;
-        std::vector<int> vertexTri(pts.size(), -1);
-        vertexTri[static_cast<std::size_t>(s0)] = 0;
-        vertexTri[static_cast<std::size_t>(s1)] = 0;
-        vertexTri[static_cast<std::size_t>(s2)] = 0;
-
-        auto allocTri = [&](int v0, int v1, int v2) -> int {
-            int idx = -1;
-            if (!freeList.empty()) {
-                idx = freeList.back();
-                freeList.pop_back();
-                tris[static_cast<std::size_t>(idx)] = BwTriangle{{v0, v1, v2}, {-1, -1, -1}, true};
-            } else {
-                idx = static_cast<int>(tris.size());
-                tris.push_back(BwTriangle{{v0, v1, v2}, {-1, -1, -1}, true});
-            }
-            return idx;
-        };
-
-        auto setNeighborAcrossEdge = [&](int targetTri, int u, int v, int newNb) {
-            if (targetTri < 0) {
-                return;
-            }
-            const int slot = findEdgeSlot(tris[static_cast<std::size_t>(targetTri)], u, v);
-            if (slot >= 0) {
-                tris[static_cast<std::size_t>(targetTri)].adj[slot] = newNb;
-            }
-        };
-
-        // Spatial hint grid for O(1) walking-locate starting triangle.
-        constexpr int kHintDim = 64;
-        std::vector<int> hintGrid(static_cast<std::size_t>(kHintDim * kHintDim), 0);
-        const double hSpanX = std::max(maxX - minX, 1e-6);
-        const double hSpanY = std::max(maxY - minY, 1e-6);
-        const double hMinX = minX - tin.originX_;
-        const double hMinY = minY - tin.originY_;
-        auto hintCell = [&](const TinVertex& p) -> std::size_t {
-            const int c = std::clamp(
-                static_cast<int>(std::floor((p.x - hMinX) / hSpanX * kHintDim)), 0, kHintDim - 1);
-            const int r = std::clamp(
-                static_cast<int>(std::floor((p.y - hMinY) / hSpanY * kHintDim)), 0, kHintDim - 1);
-            return static_cast<std::size_t>(r * kHintDim + c);
-        };
-
-        int lastAliveTri = 0;
-
-        auto locateTriangle = [&](const TinVertex& p) -> int {
-            int cur = hintGrid[hintCell(p)];
-            if (cur < 0 || cur >= static_cast<int>(tris.size()) ||
-                !tris[static_cast<std::size_t>(cur)].alive) {
-                cur = lastAliveTri;
-            }
-            if (cur < 0 || cur >= static_cast<int>(tris.size()) ||
-                !tris[static_cast<std::size_t>(cur)].alive) {
-                for (std::size_t i = 0; i < tris.size(); ++i) {
-                    if (tris[i].alive) {
-                        cur = static_cast<int>(i);
-                        break;
-                    }
-                }
-            }
-            if (cur < 0) {
-                return -1;
-            }
-            int prev = -1;
-            const std::size_t maxWalk = std::min<std::size_t>(tris.size() + 16, 4096);
-            for (std::size_t step = 0; step < maxWalk; ++step) {
-                const BwTriangle& t = tris[static_cast<std::size_t>(cur)];
-                if (!t.alive) {
-                    break;
-                }
-                int bestEdge = -1;
-                double worstO = 0.0;
-                for (int e = 0; e < 3; ++e) {
-                    const int u = t.v[e];
-                    const int w = t.v[(e + 1) % 3];
-                    const double o = orient2d(pts[u], pts[w], p);
-                    if (o < worstO && t.adj[e] >= 0 && t.adj[e] != prev) {
-                        worstO = o;
-                        bestEdge = e;
-                    }
-                }
-                if (bestEdge < 0) {
-                    // Check if p is strictly inside (not missing due to prev bounce).
-                    bool allOk = true;
-                    for (int e = 0; e < 3; ++e) {
-                        const int u = t.v[e];
-                        const int w = t.v[(e + 1) % 3];
-                        if (orient2d(pts[u], pts[w], p) < -1e-12 * dMax) {
-                            allOk = false;
-                            break;
-                        }
-                    }
-                    if (allOk) {
-                        return cur;
-                    }
-                    break;
-                }
-                prev = cur;
-                cur = t.adj[bestEdge];
-            }
-            // Safe fallback linear scan if walk cycled due to degeneracy.
-            for (std::size_t i = 0; i < tris.size(); ++i) {
-                const BwTriangle& t = tris[i];
-                if (!t.alive) {
-                    continue;
-                }
-                if (orient2d(pts[t.v[0]], pts[t.v[1]], p) >= -1e-12 * dMax &&
-                    orient2d(pts[t.v[1]], pts[t.v[2]], p) >= -1e-12 * dMax &&
-                    orient2d(pts[t.v[2]], pts[t.v[0]], p) >= -1e-12 * dMax) {
-                    return static_cast<int>(i);
-                }
-            }
-            return -1;
-        };
 
         // Deterministic shuffled insertion order for O(N log N) expected walk & cavity cost.
         std::vector<int> insertOrder(numReal);
@@ -1194,422 +2090,15 @@ public:
             std::swap(insertOrder[i], insertOrder[j]);
         }
 
-        // Bowyer-Watson incremental insertion with adjacency cavity BFS.
-        std::vector<int> badStamp;
-        int curBadStamp = 0;
-        std::vector<int> badList;
-        std::vector<int> bfsQueue;
-        struct BoundaryEdge {
-            int u;
-            int w;
-            int outerNb;
-        };
-        std::vector<BoundaryEdge> boundary;
-        std::unordered_map<int, int> edgeOut;
-        std::unordered_map<int, int> edgeIn;
-
-        for (int pIdx : insertOrder) {
-            const TinVertex& p = pts[static_cast<std::size_t>(pIdx)];
-            const int seed = locateTriangle(p);
-            if (seed < 0) {
-                continue;
-            }
-
-            if (badStamp.size() < tris.size()) {
-                badStamp.resize(tris.size(), 0);
-            }
-            ++curBadStamp;
-            badList.clear();
-            bfsQueue.clear();
-            boundary.clear();
-
-            auto tryMarkBad = [&](int tIdx) {
-                if (tIdx < 0 || !tris[static_cast<std::size_t>(tIdx)].alive) {
-                    return;
-                }
-                if (static_cast<std::size_t>(tIdx) >= badStamp.size()) {
-                    badStamp.resize(static_cast<std::size_t>(tIdx) + 1, 0);
-                }
-                if (badStamp[static_cast<std::size_t>(tIdx)] == curBadStamp) {
-                    return;
-                }
-                const BwTriangle& t = tris[static_cast<std::size_t>(tIdx)];
-                if (inCircleCCW(pts[t.v[0]], pts[t.v[1]], pts[t.v[2]], p)) {
-                    badStamp[static_cast<std::size_t>(tIdx)] = curBadStamp;
-                    badList.push_back(tIdx);
-                    bfsQueue.push_back(tIdx);
-                }
-            };
-
-            tryMarkBad(seed);
-            if (badList.empty()) {
-                for (int e = 0; e < 3; ++e) {
-                    tryMarkBad(tris[static_cast<std::size_t>(seed)].adj[e]);
-                }
-            }
-            if (badList.empty()) {
-                continue;
-            }
-
-            std::size_t qHead = 0;
-            while (qHead < bfsQueue.size()) {
-                const int tIdx = bfsQueue[qHead++];
-                const BwTriangle& t = tris[static_cast<std::size_t>(tIdx)];
-                for (int e = 0; e < 3; ++e) {
-                    const int nb = t.adj[e];
-                    if (nb >= 0 && tris[static_cast<std::size_t>(nb)].alive &&
-                        (static_cast<std::size_t>(nb) >= badStamp.size() ||
-                         badStamp[static_cast<std::size_t>(nb)] != curBadStamp)) {
-                        tryMarkBad(nb);
-                    }
-                }
-            }
-
-            // Extract oriented cavity boundary edges.
-            for (int tIdx : badList) {
-                const BwTriangle& t = tris[static_cast<std::size_t>(tIdx)];
-                for (int e = 0; e < 3; ++e) {
-                    const int nb = t.adj[e];
-                    const bool nbIsBad =
-                        (nb >= 0 && static_cast<std::size_t>(nb) < badStamp.size() &&
-                         badStamp[static_cast<std::size_t>(nb)] == curBadStamp);
-                    if (!nbIsBad) {
-                        boundary.push_back(BoundaryEdge{t.v[e], t.v[(e + 1) % 3], nb});
-                    }
-                }
-            }
-
-            // Verify strict CCW boundary star-shape before mutating triangulation.
-            bool validCavity = !boundary.empty();
-            for (const auto& be : boundary) {
-                if (orient2d(pts[be.u], pts[be.w], p) <= 0.0) {
-                    validCavity = false;
-                    break;
-                }
-            }
-            if (!validCavity) {
-                continue;
-            }
-
-            // Delete bad triangles.
-            for (int tIdx : badList) {
-                tris[static_cast<std::size_t>(tIdx)].alive = false;
-                freeList.push_back(tIdx);
-            }
-
-            // Re-triangulate cavity and stitch adjacencies in O(|boundary|).
-            edgeOut.clear();
-            edgeIn.clear();
-            int sampleNewTri = -1;
-            for (const auto& be : boundary) {
-                const int nt = allocTri(be.u, be.w, pIdx);
-                sampleNewTri = nt;
-                tris[static_cast<std::size_t>(nt)].adj[0] = be.outerNb;
-                if (be.outerNb >= 0) {
-                    setNeighborAcrossEdge(be.outerNb, be.w, be.u, nt);
-                }
-                edgeIn[be.u] = nt;   // edge 2 is (pIdx, u)
-                edgeOut[be.w] = nt;  // edge 1 is (w, pIdx)
-                vertexTri[static_cast<std::size_t>(be.u)] = nt;
-                vertexTri[static_cast<std::size_t>(be.w)] = nt;
-                vertexTri[static_cast<std::size_t>(pIdx)] = nt;
-            }
-            for (const auto& be : boundary) {
-                const auto itOut = edgeOut.find(be.u);
-                const auto itIn = edgeIn.find(be.u);
-                if (itOut != edgeOut.end() && itIn != edgeIn.end()) {
-                    tris[static_cast<std::size_t>(itOut->second)].adj[1] = itIn->second;
-                    tris[static_cast<std::size_t>(itIn->second)].adj[2] = itOut->second;
-                }
-            }
-            if (sampleNewTri >= 0) {
-                lastAliveTri = sampleNewTri;
-                hintGrid[hintCell(p)] = sampleNewTri;
-            }
+        RobustCdt cdt(std::move(pts));
+        if (!cdt.triangulate(insertOrder)) {
+            return tin;
         }
-
-        // Adjacency-accelerated constraint edge recovery via edge flipping.
-        auto findAliveTriForVertex = [&](int v) -> int {
-            const int hint = vertexTri[static_cast<std::size_t>(v)];
-            if (hint >= 0 && hint < static_cast<int>(tris.size()) &&
-                tris[static_cast<std::size_t>(hint)].alive) {
-                const BwTriangle& t = tris[static_cast<std::size_t>(hint)];
-                if (t.v[0] == v || t.v[1] == v || t.v[2] == v) {
-                    return hint;
-                }
-            }
-            for (std::size_t i = 0; i < tris.size(); ++i) {
-                if (tris[i].alive &&
-                    (tris[i].v[0] == v || tris[i].v[1] == v || tris[i].v[2] == v)) {
-                    vertexTri[static_cast<std::size_t>(v)] = static_cast<int>(i);
-                    return static_cast<int>(i);
-                }
-            }
-            return -1;
-        };
-
-        auto findTrianglesSharingEdge = [&](int a, int b) -> std::pair<int, int> {
-            const int start = findAliveTriForVertex(a);
-            if (start < 0) {
-                return {-1, -1};
-            }
-            std::vector<int> q;
-            std::unordered_set<int> seen;
-            q.push_back(start);
-            seen.insert(start);
-            int t1 = -1;
-            int t2 = -1;
-            for (std::size_t qi = 0; qi < q.size(); ++qi) {
-                const int ti = q[qi];
-                const BwTriangle& t = tris[static_cast<std::size_t>(ti)];
-                if (!t.alive) {
-                    continue;
-                }
-                if (findEdgeSlot(t, a, b) >= 0) {
-                    if (t1 < 0) {
-                        t1 = ti;
-                    } else {
-                        t2 = ti;
-                        break;
-                    }
-                }
-                for (int e = 0; e < 3; ++e) {
-                    const int nb = t.adj[e];
-                    if (nb >= 0 && tris[static_cast<std::size_t>(nb)].alive &&
-                        !seen.contains(nb)) {
-                        const BwTriangle& nt = tris[static_cast<std::size_t>(nb)];
-                        if (nt.v[0] == a || nt.v[1] == a || nt.v[2] == a) {
-                            seen.insert(nb);
-                            q.push_back(nb);
-                        }
-                    }
-                }
-            }
-            return {t1, t2};
-        };
-
-        auto edgeExists = [&](int a, int b) -> bool {
-            return findTrianglesSharingEdge(a, b).first >= 0;
-        };
-
-        auto flipEdge = [&](int t1Idx, int t2Idx, int a, int b) -> std::pair<int, int> {
-            const BwTriangle old1 = tris[static_cast<std::size_t>(t1Idx)];
-            const BwTriangle old2 = tris[static_cast<std::size_t>(t2Idx)];
-            const int c = oppositeVertexBw(old1, a, b);
-            const int d = oppositeVertexBw(old2, a, b);
-            if (c < 0 || d < 0 || c == d) {
-                return {-1, -1};
-            }
-            const auto findNb = [](const BwTriangle& t, int u, int w) -> int {
-                const int slot = findEdgeSlot(t, u, w);
-                return slot >= 0 ? t.adj[slot] : -1;
-            };
-            const int nBC = findNb(old1, b, c);
-            const int nCA = findNb(old1, c, a);
-            const int nAD = findNb(old2, a, d);
-            const int nDB = findNb(old2, d, b);
-
-            BwTriangle nt1{{c, d, b}, {-1, -1, -1}, true};
-            if (orient2d(pts[nt1.v[0]], pts[nt1.v[1]], pts[nt1.v[2]]) < 0.0) {
-                std::swap(nt1.v[1], nt1.v[2]);
-            }
-            BwTriangle nt2{{d, c, a}, {-1, -1, -1}, true};
-            if (orient2d(pts[nt2.v[0]], pts[nt2.v[1]], pts[nt2.v[2]]) < 0.0) {
-                std::swap(nt2.v[1], nt2.v[2]);
-            }
-            tris[static_cast<std::size_t>(t1Idx)] = nt1;
-            tris[static_cast<std::size_t>(t2Idx)] = nt2;
-
-            // Wire internal shared edge (c, d) and 4 outer edges.
-            setNeighborAcrossEdge(t1Idx, c, d, t2Idx);
-            setNeighborAcrossEdge(t2Idx, c, d, t1Idx);
-            setNeighborAcrossEdge(t1Idx, b, c, nBC);
-            setNeighborAcrossEdge(nBC, b, c, t1Idx);
-            setNeighborAcrossEdge(t1Idx, d, b, nDB);
-            setNeighborAcrossEdge(nDB, d, b, t1Idx);
-            setNeighborAcrossEdge(t2Idx, c, a, nCA);
-            setNeighborAcrossEdge(nCA, c, a, t2Idx);
-            setNeighborAcrossEdge(t2Idx, a, d, nAD);
-            setNeighborAcrossEdge(nAD, a, d, t2Idx);
-
-            vertexTri[static_cast<std::size_t>(c)] = t1Idx;
-            vertexTri[static_cast<std::size_t>(d)] = t1Idx;
-            vertexTri[static_cast<std::size_t>(b)] = t1Idx;
-            vertexTri[static_cast<std::size_t>(a)] = t2Idx;
-            return {c, d};
-        };
-
-        auto isStrictlyConvexQuad = [&](int a, int b, int c, int d) -> bool {
-            const double o1 = orient2d(pts[c], pts[d], pts[a]);
-            const double o2 = orient2d(pts[c], pts[d], pts[b]);
-            const double o3 = orient2d(pts[a], pts[b], pts[c]);
-            const double o4 = orient2d(pts[a], pts[b], pts[d]);
-            return ((o1 > 0.0 && o2 < 0.0) || (o1 < 0.0 && o2 > 0.0)) &&
-                   ((o3 > 0.0 && o4 < 0.0) || (o3 < 0.0 && o4 > 0.0));
-        };
-
-        for (const TinEdge& ce : tin.constraintEdges_) {
-            if (edgeExists(ce.a, ce.b)) {
-                continue;
-            }
-
-            // Walk from ce.a along segment ce.a -> ce.b to collect crossing edges in O(k).
-            std::queue<TinEdge> crossing;
-            std::unordered_set<TinEdge, TinEdgeHash> seenCrossing;
-            const int startTri = findAliveTriForVertex(ce.a);
-            if (startTri >= 0) {
-                std::vector<int> fanQ;
-                std::unordered_set<int> fanSeen;
-                fanQ.push_back(startTri);
-                fanSeen.insert(startTri);
-                int curWalkTri = -1;
-                int curCrossU = -1;
-                int curCrossW = -1;
-                for (std::size_t qi = 0; qi < fanQ.size(); ++qi) {
-                    const int ti = fanQ[qi];
-                    const BwTriangle& t = tris[static_cast<std::size_t>(ti)];
-                    for (int e = 0; e < 3; ++e) {
-                        const int u = t.v[e];
-                        const int w = t.v[(e + 1) % 3];
-                        if (u != ce.a && w != ce.a &&
-                            edgesProperlyCrossTin(pts[ce.a], pts[ce.b], pts[u], pts[w])) {
-                            curWalkTri = ti;
-                            curCrossU = u;
-                            curCrossW = w;
-                            break;
-                        }
-                    }
-                    if (curWalkTri >= 0) {
-                        break;
-                    }
-                    for (int e = 0; e < 3; ++e) {
-                        const int nb = t.adj[e];
-                        if (nb >= 0 && tris[static_cast<std::size_t>(nb)].alive &&
-                            !fanSeen.contains(nb)) {
-                            const BwTriangle& nt = tris[static_cast<std::size_t>(nb)];
-                            if (nt.v[0] == ce.a || nt.v[1] == ce.a || nt.v[2] == ce.a) {
-                                fanSeen.insert(nb);
-                                fanQ.push_back(nb);
-                            }
-                        }
-                    }
-                }
-
-                std::unordered_set<int> walkedTris;
-                while (curWalkTri >= 0 && !walkedTris.contains(curWalkTri)) {
-                    walkedTris.insert(curWalkTri);
-                    const TinEdge cand(curCrossU, curCrossW);
-                    if (seenCrossing.insert(cand).second) {
-                        crossing.push(cand);
-                    }
-                    const int slot = findEdgeSlot(tris[static_cast<std::size_t>(curWalkTri)],
-                                                  curCrossU, curCrossW);
-                    if (slot < 0) {
-                        break;
-                    }
-                    const int nextTri = tris[static_cast<std::size_t>(curWalkTri)].adj[slot];
-                    if (nextTri < 0 || !tris[static_cast<std::size_t>(nextTri)].alive) {
-                        break;
-                    }
-                    const BwTriangle& nt = tris[static_cast<std::size_t>(nextTri)];
-                    if (nt.v[0] == ce.b || nt.v[1] == ce.b || nt.v[2] == ce.b) {
-                        break;
-                    }
-                    curWalkTri = -1;
-                    for (int e = 0; e < 3; ++e) {
-                        const int u = nt.v[e];
-                        const int w = nt.v[(e + 1) % 3];
-                        if (TinEdge(u, w) == cand) {
-                            continue;
-                        }
-                        if (edgesProperlyCrossTin(pts[ce.a], pts[ce.b], pts[u], pts[w])) {
-                            curWalkTri = nextTri;
-                            curCrossU = u;
-                            curCrossW = w;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            std::vector<TinEdge> newlyCreated;
-            const std::size_t maxFlipSteps = std::max<std::size_t>(crossing.size() * crossing.size() + 64, 128);
-            std::size_t steps = 0;
-
-            while (!crossing.empty() && steps < maxFlipSteps) {
-                ++steps;
-                const TinEdge e = crossing.front();
-                crossing.pop();
-
-                const auto [t1, t2] = findTrianglesSharingEdge(e.a, e.b);
-                if (t1 < 0 || t2 < 0) {
-                    continue;
-                }
-                const int c = oppositeVertexBw(tris[static_cast<std::size_t>(t1)], e.a, e.b);
-                const int d = oppositeVertexBw(tris[static_cast<std::size_t>(t2)], e.a, e.b);
-                if (c < 0 || d < 0 || !isStrictlyConvexQuad(e.a, e.b, c, d)) {
-                    crossing.push(e);
-                    continue;
-                }
-
-                const auto [nc, nd] = flipEdge(t1, t2, e.a, e.b);
-                if (nc < 0 || nd < 0) {
-                    continue;
-                }
-                const TinEdge newEdge(nc, nd);
-                if (edgesProperlyCrossTin(pts[ce.a], pts[ce.b], pts[nc], pts[nd])) {
-                    crossing.push(newEdge);
-                } else if (!(newEdge == ce)) {
-                    newlyCreated.push_back(newEdge);
-                }
-            }
-
-            // Restore Delaunay condition on newly created non-constraint edges.
-            bool swapped = true;
-            int restorePass = 0;
-            while (swapped && restorePass < 32) {
-                swapped = false;
-                ++restorePass;
-                for (auto& ne : newlyCreated) {
-                    if (finalConstraints.contains(ne)) {
-                        continue;
-                    }
-                    const auto [t1, t2] = findTrianglesSharingEdge(ne.a, ne.b);
-                    if (t1 < 0 || t2 < 0) {
-                        continue;
-                    }
-                    const int c = oppositeVertexBw(tris[static_cast<std::size_t>(t1)], ne.a, ne.b);
-                    const int d = oppositeVertexBw(tris[static_cast<std::size_t>(t2)], ne.a, ne.b);
-                    if (c < 0 || d < 0 || !isStrictlyConvexQuad(ne.a, ne.b, c, d)) {
-                        continue;
-                    }
-                    const auto& bt1 = tris[static_cast<std::size_t>(t1)];
-                    if (inCircleCCW(pts[bt1.v[0]], pts[bt1.v[1]], pts[bt1.v[2]], pts[d])) {
-                        const auto [nc, nd] = flipEdge(t1, t2, ne.a, ne.b);
-                        if (nc >= 0 && nd >= 0) {
-                            ne = TinEdge(nc, nd);
-                            swapped = true;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Remove triangles referencing super-triangle vertices or with degenerate area.
-        const int nReal = static_cast<int>(numReal);
-        for (const auto& t : tris) {
-            if (!t.alive) {
-                continue;
-            }
-            if (t.v[0] >= nReal || t.v[1] >= nReal || t.v[2] >= nReal) {
-                continue;
-            }
-            const double area2 = std::abs(orient2d(pts[t.v[0]], pts[t.v[1]], pts[t.v[2]]));
-            if (area2 <= 1e-12) {
-                continue;
-            }
-            tin.triangles_.push_back(TinTriangle{{t.v[0], t.v[1], t.v[2]}});
-        }
+        cdt.recoverConstraints(tin.constraintEdges_, finalConstraints);
+        tin.triangles_ = cdt.realTriangles();
+        tin.uninsertedVertices_ = cdt.uninsertedVertices();
+        tin.unrecoveredConstraints_ = cdt.unrecoveredConstraints();
+        tin.buildTriangulationDiagnostics();
 
         tin.hasValidTriangulation = !tin.triangles_.empty();
         if (tin.hasValidTriangulation) {
@@ -1631,6 +2120,28 @@ public:
             }
         }
         return tin;
+    }
+
+    [[nodiscard]] const std::vector<Diagnostic>& diagnostics() const noexcept {
+        return diagnostics_;
+    }
+
+    [[nodiscard]] TerrainTriangulationSnapshot snapshot() const {
+        TerrainTriangulationSnapshot snap;
+        snap.vertices = worldVertices_;
+        snap.triangles.reserve(triangles_.size());
+        for (const auto& t : triangles_) {
+            snap.triangles.push_back({t.v[0], t.v[1], t.v[2]});
+        }
+        for (const auto& e : constraintEdges_) {
+            snap.constraintEdges.emplace_back(e.a, e.b);
+        }
+        snap.uninsertedVertices = uninsertedVertices_;
+        for (const auto& e : unrecoveredConstraints_) {
+            snap.unrecoveredConstraintEdges.emplace_back(e.a, e.b);
+        }
+        snap.diagnostics = diagnostics_;
+        return snap;
     }
 
     ElevationSampleResult sample(const Point2D& pt) const {
@@ -1718,9 +2229,46 @@ public:
     }
 
 private:
+    // Reports every input vertex / contour segment the triangulation could not honour
+    // (never silently dropped).
+    void buildTriangulationDiagnostics() {
+        for (int v : uninsertedVertices_) {
+            const auto& wv = worldVertices_[static_cast<std::size_t>(v)];
+            Diagnostic d;
+            d.severity = DiagnosticSeverity::Warning;
+            d.code = ErrorCode::ValidationFailed;
+            d.ruleId = "TIN-VERTEX-NOT-INSERTED";
+            std::ostringstream oss;
+            oss.precision(15);
+            oss << "Elevation point (" << wv.x << ", " << wv.y << ", z=" << wv.z
+                << ") could not be inserted into the terrain triangulation.";
+            d.message = oss.str();
+            d.location = Point2D{wv.x, wv.y};
+            diagnostics_.push_back(std::move(d));
+        }
+        for (const auto& e : unrecoveredConstraints_) {
+            const auto& va = worldVertices_[static_cast<std::size_t>(e.a)];
+            const auto& vb = worldVertices_[static_cast<std::size_t>(e.b)];
+            Diagnostic d;
+            d.severity = DiagnosticSeverity::Warning;
+            d.code = ErrorCode::ValidationFailed;
+            d.ruleId = "TIN-CONSTRAINT-NOT-RECOVERED";
+            std::ostringstream oss;
+            oss.precision(15);
+            oss << "Contour segment (" << va.x << ", " << va.y << ") - (" << vb.x << ", " << vb.y
+                << ") could not be enforced as a triangulation edge.";
+            d.message = oss.str();
+            d.location = Point2D{0.5 * (va.x + vb.x), 0.5 * (va.y + vb.y)};
+            diagnostics_.push_back(std::move(d));
+        }
+    }
+
     double originX_ = 0.0;
     double originY_ = 0.0;
     std::vector<Point3D> worldVertices_;
+    std::vector<int> uninsertedVertices_;
+    std::vector<TinEdge> unrecoveredConstraints_;
+    std::vector<Diagnostic> diagnostics_;
     std::vector<TinEdge> constraintEdges_;
     std::vector<TinTriangle> triangles_;
     UniformGridIndex vertGrid_;
@@ -2037,6 +2585,8 @@ public:
             }
             return summary;
         }
+
+        summary.diagnostics = tin->diagnostics();
 
         for (auto& [id, ent] : project.entities) {
             if (auto* junction = std::get_if<HydraulicJunctionEntity>(&ent)) {
@@ -2617,10 +3167,21 @@ bool alignOutletWithRing(Project& project,
     if (oItem->arcType == OutletArcType::Fixed) {
         // METHODS_AND_ALGORITHMS.md §8.3: Fixed-arc outlets keep their fixed
         // arcDeg and flowLh unchanged, rotating only to center on the inward bisector.
+        // The fixed arc is a property of the catalog nozzle; the entity arc is only a
+        // fallback when the catalog does not define a part-circle arc.
         // Full-circle (360 deg) fixed outlets are rotationally invariant.
-        const double fixedArcDeg =
-            (outlet->arcDeg > 0.0) ? outlet->arcDeg : oItem->defaultArcDeg;
+        const auto isPartCircle = [](double deg) {
+            return std::isfinite(deg) && deg > 0.0 && deg < 360.0 - 1e-6;
+        };
+        const double fixedArcDeg = isPartCircle(oItem->defaultArcDeg)
+                                       ? oItem->defaultArcDeg
+                                       : (isPartCircle(outlet->arcDeg) ? outlet->arcDeg : 360.0);
         if (fixedArcDeg >= 360.0 - 1e-6) {
+            return false;
+        }
+        // §8.3: if the 0.5 R test circle lies entirely inside the area (no boundary
+        // intersection), the head remains unchanged — there is no inward direction.
+        if (newIncludedDeg >= 360.0 - 1e-6) {
             return false;
         }
         const double bisectorDeg =
@@ -2651,12 +3212,17 @@ bool alignOutletWithRing(Project& project,
     return true;
 }
 
+// Zone run times are entered/stored as hours:minutes in 0-23 h / 0-59 min
+// (METHODS_AND_ALGORITHMS.md §7.1).
+constexpr long long kMaxRunTimeMinutes = 23LL * 60LL + 59LL;
+
 RunTimeDuration minutesToRunTimeDuration(double minutes) {
     RunTimeDuration rt;
     if (!std::isfinite(minutes) || minutes <= 0.0) {
         return rt;
     }
-    const long long totalMinutes = std::llround(minutes);
+    const long long totalMinutes =
+        (minutes >= static_cast<double>(kMaxRunTimeMinutes)) ? kMaxRunTimeMinutes : std::llround(minutes);
     rt.hours = static_cast<int>(totalMinutes / 60);
     rt.minutes = static_cast<int>(totalMinutes % 60);
     return rt;
@@ -2987,6 +3553,20 @@ public:
                 ? (summary.requiredVolumeM3 * 1000.0 / summary.totalFlowLh) * 60.0
                 : 0.0;
         summary.recommendedRunTime = minutesToRunTimeDuration(summary.recommendedRunTimeMinutes);
+        if (std::isfinite(summary.recommendedRunTimeMinutes) &&
+            std::llround(summary.recommendedRunTimeMinutes) > kMaxRunTimeMinutes) {
+            Diagnostic d;
+            d.severity = DiagnosticSeverity::Warning;
+            d.code = ErrorCode::LimitExceeded;
+            d.ruleId = "RUNTIME-CAP";
+            std::ostringstream oss;
+            oss << "Irrigation area '" << area.name << "' needs a run time of "
+                << std::llround(summary.recommendedRunTimeMinutes)
+                << " min, above the 23:59 zone run-time limit; the recommended run time is capped at 23:59.";
+            d.message = oss.str();
+            d.entityId = areaId;
+            summary.diagnostics.push_back(std::move(d));
+        }
 
         // Flow-proportional zone allocations (DEC-10).
         const auto zones = collectZoneMemberships(project);
@@ -3091,9 +3671,12 @@ public:
                     continue;
                 }
                 // METHODS_AND_ALGORITHMS.md §7.3: exact segment-vs-ring clipping for
-                // partial tape flow and <= 2-crossing rule.
+                // partial tape flow and <= 2-crossing rule. A crossing is a real change
+                // between strictly-inside and strictly-outside along the tape, so crossings
+                // at tape vertices count and grazing a lasso corner/edge does not.
                 double lenInside2d = 0.0;
                 int boundaryCrossings = 0;
+                int lastSide = 0;  // +1 inside, -1 outside, 0 unknown yet
                 const std::size_t rn = ring.size();
                 for (std::size_t i = 1; i < tape->vertices.size(); ++i) {
                     const Point2D& a = tape->vertices[i - 1];
@@ -3131,15 +3714,23 @@ public:
                             uniq.push_back(t);
                         }
                     }
-                    // Count distinct interior crossings on this segment.
-                    if (uniq.size() > 2) {
-                        boundaryCrossings += static_cast<int>(uniq.size() - 2);
-                    }
                     for (std::size_t k = 1; k < uniq.size(); ++k) {
                         const double tMid = 0.5 * (uniq[k - 1] + uniq[k]);
                         const Point2D mid{a.x + tMid * dx, a.y + tMid * dy};
-                        if (pointInOrOnRing(mid, ring, kBoundaryTol)) {
+                        int side = 0;  // piece running along the boundary: no side change
+                        if (pointStrictlyInsideRing(mid, ring, kBoundaryTol)) {
+                            side = 1;
+                        } else if (!pointOnPolygonBoundary(mid, ring, kBoundaryTol)) {
+                            side = -1;
+                        }
+                        if (side != -1) {
                             lenInside2d += (uniq[k] - uniq[k - 1]) * segLen;
+                        }
+                        if (side != 0) {
+                            if (lastSide != 0 && side != lastSide) {
+                                ++boundaryCrossings;
+                            }
+                            lastSide = side;
                         }
                     }
                 }
@@ -3174,6 +3765,10 @@ public:
 };
 
 }  // namespace
+
+TerrainTriangulationSnapshot buildTerrainTriangulationSnapshot(const Project& project) {
+    return TerrainTin::build(project).snapshot();
+}
 
 std::vector<Point2D> simplifyPolylineDouglasPeucker(
     const std::vector<Point2D>& points,

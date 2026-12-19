@@ -206,7 +206,7 @@ QString formatPortSummary(const QString& label, const ConnectionPort& port) {
              QString::fromStdString(port.matchingCode),
              genderLabel(port.gender),
              QString::fromStdString(port.connectionType),
-             numberLocale().toString(port.nominalDiameterMm, 'g', 5));
+             formatSignificant(port.nominalDiameterMm, 5));
 }
 
 QDoubleSpinBox* makeDoubleSpin(QWidget* parent,
@@ -943,7 +943,9 @@ SqlCell cellQStr(const QString& s) {
 }
 
 SqlCell cellNum(double v) {
-    return SqlCell{true, v, numberLocale().toString(v, 'g', 10)};
+    // strVal is the classic ('.') text used by LIKE / string predicates; the
+    // localized form is produced only when results are displayed.
+    return SqlCell{true, v, QLocale::c().toString(v, 'g', 10)};
 }
 
 SqlCell cellInt(int v) {
@@ -1900,7 +1902,11 @@ SqlQueryResult evaluateReadOnlySql(const CatalogSnapshot& catalog,
         std::vector<QString> outRow;
         outRow.reserve(projIndices.size());
         for (int cIdx : projIndices) {
-            outRow.push_back(srcRow[static_cast<std::size_t>(cIdx)].strVal);
+            const SqlCell& cell = srcRow[static_cast<std::size_t>(cIdx)];
+            outRow.push_back(cell.isNumeric
+                                 ? QString::fromStdString(irrigation::core::localizeDecimalPoint(
+                                       cell.strVal.toStdString()))
+                                 : cell.strVal);
         }
         result.rows.push_back(std::move(outRow));
     }
@@ -1909,7 +1915,8 @@ SqlQueryResult evaluateReadOnlySql(const CatalogSnapshot& catalog,
 }
 
 QString escapeCsvField(const QString& field) {
-    if (field.contains(QLatin1Char(',')) || field.contains(QLatin1Char('"')) ||
+    if (field.contains(listSeparator()) ||
+        field.contains(QLatin1Char('"')) ||
         field.contains(QLatin1Char('\n')) || field.contains(QLatin1Char('\r'))) {
         QString escaped = field;
         escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
@@ -3944,7 +3951,7 @@ void CatalogEditorWindow::refreshAssemblyEditor() {
         idItem->setFlags(idItem->flags() & ~Qt::ItemIsEditable);
         assemblyTable_->setItem(row, 1, idItem);
 
-        auto* qtyItem = new QTableWidgetItem(numberLocale().toString(member.quantity, 'g', 6));
+        auto* qtyItem = new QTableWidgetItem(formatSignificant(member.quantity, 6));
         assemblyTable_->setItem(row, 2, qtyItem);
 
         const QString usageStr =
@@ -4373,6 +4380,16 @@ void CatalogEditorWindow::refreshActionStates() {
 }
 
 void CatalogEditorWindow::setUnitPreset(UnitPreset preset) {
+    if (unitPreset_ != preset && !resolvePendingInspectorEdits()) {
+        // Cancelled: put the menu check marks back on the active preset.
+        if (unitsMetricAction_ && unitsUsAction_) {
+            QSignalBlocker bm(unitsMetricAction_);
+            QSignalBlocker bu(unitsUsAction_);
+            unitsMetricAction_->setChecked(unitPreset_ == UnitPreset::Metric);
+            unitsUsAction_->setChecked(unitPreset_ == UnitPreset::US);
+        }
+        return;
+    }
     if (unitsMetricAction_ && unitsUsAction_) {
         QSignalBlocker bm(unitsMetricAction_);
         QSignalBlocker bu(unitsUsAction_);
@@ -4543,6 +4560,9 @@ bool CatalogEditorWindow::mergeCatalogFile(const QString& filePath) {
 }
 
 bool CatalogEditorWindow::undoAction() {
+    if (!resolvePendingInspectorEdits()) {
+        return false;
+    }
     const Status st = session_->undo();
     if (!st.ok()) {
         setError(st.error, formatStatusMessage(st, tr("Nothing to undo.")));
@@ -4557,6 +4577,9 @@ bool CatalogEditorWindow::undoAction() {
 }
 
 bool CatalogEditorWindow::redoAction() {
+    if (!resolvePendingInspectorEdits()) {
+        return false;
+    }
     const Status st = session_->redo();
     if (!st.ok()) {
         setError(st.error, formatStatusMessage(st, tr("Nothing to redo.")));
@@ -4721,6 +4744,11 @@ double CatalogEditorWindow::displayFlowToLh(double val) const {
 }
 
 bool CatalogEditorWindow::maybeSave() {
+    // Inspector edits are not part of the session until applied; closing / replacing
+    // the catalog would silently drop them.
+    if (!resolvePendingInspectorEdits()) {
+        return false;
+    }
     if (!session_->isDirty()) {
         return true;
     }
@@ -4825,6 +4853,9 @@ void CatalogEditorWindow::onRedoTriggered() {
 }
 
 void CatalogEditorWindow::onAddItemTriggered() {
+    if (!resolvePendingInspectorEdits()) {
+        return;
+    }
     const Section section = currentSection();
     const QString prefix = sectionIdPrefix(section);
 
@@ -5155,6 +5186,9 @@ void CatalogEditorWindow::onPasteComponentTriggered() {
     if (!clipboardGroup_.has_value() || clipboardItemId_.empty()) {
         return;
     }
+    if (!resolvePendingInspectorEdits()) {
+        return;
+    }
     const CatalogGroup grp = *clipboardGroup_;
     const std::string srcId = clipboardItemId_;
     std::string newId;
@@ -5203,14 +5237,17 @@ void CatalogEditorWindow::onCurveFitTriggered() {
 }
 
 void CatalogEditorWindow::applyFittedCurveToSelected(const CurveFitResult& result) {
+    if (!resolvePendingInspectorEdits()) {
+        return;
+    }
     const std::optional<std::size_t> optIdx = selectedItemIndex();
     const Section section = currentSection();
     if (!optIdx.has_value()) {
         statusBar()->showMessage(
             tr("Curve fit calculated (A=%1, B=%2, C=%3, R\u00B2=%4). Select a matching item to apply.")
-                .arg(numberLocale().toString(result.coeffA, 'g', 5))
-                .arg(numberLocale().toString(result.coeffB, 'g', 5))
-                .arg(numberLocale().toString(result.coeffC, 'g', 5))
+                .arg(formatSignificant(result.coeffA, 5))
+                .arg(formatSignificant(result.coeffB, 5))
+                .arg(formatSignificant(result.coeffC, 5))
                 .arg(formatNumber(result.rSquared, 4)),
             kDefaultStatusMessageMs);
         return;
@@ -5304,6 +5341,9 @@ void CatalogEditorWindow::applyFittedCurveToSelected(const CurveFitResult& resul
 }
 
 void CatalogEditorWindow::onCleanFieldsTriggered() {
+    if (!resolvePendingInspectorEdits()) {
+        return;
+    }
     irrigation::core::CleanFieldsReport report;
     const Status st = session_->applyMutation(
         "Clean catalog fields",
@@ -5328,6 +5368,9 @@ void CatalogEditorWindow::onCleanFieldsTriggered() {
 }
 
 void CatalogEditorWindow::onDeleteOrphanNozzlesTriggered() {
+    if (!resolvePendingInspectorEdits()) {
+        return;
+    }
     irrigation::core::OrphanNozzleReport report;
     const Status st = session_->applyMutation(
         "Delete orphan nozzles",
@@ -5350,6 +5393,9 @@ void CatalogEditorWindow::onDeleteOrphanNozzlesTriggered() {
 }
 
 void CatalogEditorWindow::onBulkPriceUpdateTriggered() {
+    if (!resolvePendingInspectorEdits()) {
+        return;
+    }
     BulkPriceUpdateDialog dialog(this);
     if (dialog.exec() != QDialog::Accepted) {
         return;
@@ -5416,6 +5462,17 @@ void CatalogEditorWindow::onGroupTabChanged(int index) {
 }
 
 void CatalogEditorWindow::onFilterTextChanged(const QString& text) {
+    if (!resolvePendingInspectorEdits()) {
+        // Cancelled: restore the previous filter so the edited item stays visible.
+        QSignalBlocker b1(searchEdit_);
+        searchEdit_->setText(appliedFilterText_);
+        if (quickSearchCombo_) {
+            QSignalBlocker b2(quickSearchCombo_);
+            quickSearchCombo_->setEditText(appliedFilterText_);
+        }
+        return;
+    }
+    appliedFilterText_ = text;
     if (quickSearchCombo_ && quickSearchCombo_->currentText() != text) {
         QSignalBlocker blocker(quickSearchCombo_);
         quickSearchCombo_->setEditText(text);
@@ -5889,6 +5946,9 @@ void CatalogEditorWindow::trackInspectorEdits(QWidget* root) {
         connect(w, qOverload<double>(&QDoubleSpinBox::valueChanged), this, mark);
     }
     for (auto* w : root->findChildren<QComboBox*>()) {
+        if (w == outletLinkNozzleCombo_) {
+            continue;  // picker for the "Add" button, not an edited field
+        }
         connect(w, qOverload<int>(&QComboBox::currentIndexChanged), this, mark);
     }
     for (auto* w : root->findChildren<QCheckBox*>()) {
@@ -6126,6 +6186,9 @@ void CatalogEditorWindow::onOutletAddLinkedNozzleClicked() {
     auto* item = new QListWidgetItem(outletLinkNozzleCombo_->currentText(),
                                      outletLinkedNozzlesList_);
     item->setData(Qt::UserRole, id);
+    if (!inspectorLoading_ && !refreshing_) {
+        inspectorDirty_ = true;
+    }
 }
 
 void CatalogEditorWindow::onOutletRemoveLinkedNozzleClicked() {
@@ -6135,6 +6198,9 @@ void CatalogEditorWindow::onOutletRemoveLinkedNozzleClicked() {
     const int row = outletLinkedNozzlesList_->currentRow();
     if (row >= 0 && row < outletLinkedNozzlesList_->count()) {
         delete outletLinkedNozzlesList_->takeItem(row);
+        if (!inspectorLoading_ && !refreshing_) {
+            inspectorDirty_ = true;
+        }
     }
 }
 
@@ -6505,14 +6571,14 @@ void CatalogEditorWindow::onSqlQueryTriggered() {
                 const auto* h = table->horizontalHeaderItem(c);
                 headers.push_back(escapeCsvField(h ? h->text() : QString()));
             }
-            lines.push_back(headers.join(QLatin1Char(',')));
+            lines.push_back(headers.join(listSeparator()));
             for (int r = 0; r < table->rowCount(); ++r) {
                 QStringList fields;
                 for (int c = 0; c < table->columnCount(); ++c) {
                     const auto* it = table->item(r, c);
                     fields.push_back(escapeCsvField(it ? it->text() : QString()));
                 }
-                lines.push_back(fields.join(QLatin1Char(',')));
+                lines.push_back(fields.join(listSeparator()));
             }
             return lines.join(QLatin1Char('\n'));
         };
@@ -7008,7 +7074,7 @@ void CatalogEditorWindow::refreshSubPane() {
         descItem->setFlags(descItem->flags() & ~Qt::ItemIsEditable);
         subPaneAssemblyTable_->setItem(row, 2, descItem);
 
-        auto* qtyItem = new QTableWidgetItem(numberLocale().toString(member.quantity, 'g', 6));
+        auto* qtyItem = new QTableWidgetItem(formatSignificant(member.quantity, 6));
         subPaneAssemblyTable_->setItem(row, 3, qtyItem);
 
         const double ws = childBase ? childBase->wholesaleCost * member.quantity : 0.0;

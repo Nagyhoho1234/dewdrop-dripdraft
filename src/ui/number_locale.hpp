@@ -17,8 +17,12 @@
 
 #pragma once
 
+#include <charconv>
 #include <clocale>
+#include <cmath>
 #include <optional>
+#include <string>
+#include <system_error>
 
 #include <QChar>
 #include <QLocale>
@@ -48,6 +52,23 @@ inline QString formatNumber(double value, int decimals) {
     return QString::fromStdString(irrigation::core::formatDisplayFixed(value, decimals));
 }
 
+// `significant` significant digits ('%g' style) in the display decimal separator, ASCII
+// digits and '-' only, so the text always parses back with parseNumber() whatever the
+// system locale (QLocale::toString would emit U+2212 minus, native digits, x10^ exponents).
+inline QString formatSignificant(double value, int significant) {
+    if (!std::isfinite(value)) {
+        return QStringLiteral("-");
+    }
+    char buf[64];
+    const auto res = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::general,
+                                   significant < 1 ? 1 : significant);
+    if (res.ec != std::errc{}) {
+        return QStringLiteral("-");
+    }
+    return QString::fromStdString(
+        irrigation::core::localizeDecimalPoint(std::string(buf, res.ptr)));
+}
+
 // "x<sep> y" pair text, e.g. "650123,5; 5250000,2" on a decimal-comma system.
 inline QString formatPair(double x, double y, int decimals) {
     return formatNumber(x, decimals) + listSeparator() + QLatin1Char(' ') + formatNumber(y, decimals);
@@ -60,9 +81,13 @@ inline std::optional<double> parseNumber(const QString& text) {
 
 // Points the core display format and the default QLocale at `locale`.
 inline void applyNumberLocale(const QLocale& locale) {
-    QLocale::setDefault(locale);
     const QString dp = locale.decimalPoint();  // QString in Qt 6
-    const char sep = (!dp.isEmpty() && dp.at(0) == QLatin1Char(',')) ? ',' : '.';
+    const bool comma = dp == QLatin1String(",");
+    const bool dot = dp == QLatin1String(".");
+    // Separator neither '.' nor ',' (e.g. U+066B): spin boxes (default QLocale) and the
+    // core display format would disagree, so fall back to the classic C locale ('.').
+    QLocale::setDefault((comma || dot) ? locale : QLocale::c());
+    const char sep = comma ? ',' : '.';
     irrigation::core::setDisplayNumberFormat(irrigation::core::makeDisplayNumberFormat(sep));
 }
 

@@ -66,7 +66,7 @@ double evaluateCurveSi(const irrigation::core::CurveFitResult& result, double xS
 }
 
 QString formatCoeffValue(double v, int sigDigits = 6) {
-    return numberLocale().toString(v, 'g', sigDigits);
+    return formatSignificant(v, sigDigits);
 }
 
 QString formatTick(double v) {
@@ -75,7 +75,7 @@ QString formatTick(double v) {
         return QStringLiteral("0");
     }
     if (av >= 1000.0 || av < 0.01) {
-        return numberLocale().toString(v, 'g', 3);
+        return formatSignificant(v, 3);
     }
     if (av >= 10.0) {
         return formatNumber(v, 1);
@@ -795,8 +795,8 @@ void CurveFitPanel::setDataPoints(const std::vector<DataPoint>& points) {
     updating_ = true;
     for (int i = 0; i < static_cast<int>(points.size()); ++i) {
         const auto& pt = points[static_cast<std::size_t>(i)];
-        dataTable_->item(i, 1)->setText(numberLocale().toString(pt.x, 'g', 12));
-        dataTable_->item(i, 2)->setText(numberLocale().toString(pt.y, 'g', 12));
+        dataTable_->item(i, 1)->setText(formatSignificant(pt.x, 12));
+        dataTable_->item(i, 2)->setText(formatSignificant(pt.y, 12));
     }
     updating_ = false;
 

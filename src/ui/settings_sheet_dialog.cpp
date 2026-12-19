@@ -1791,7 +1791,14 @@ SettingsSheetState SettingsSheetDialog::readStateFromWidgets() const {
             rule.layer = item->text().trimmed().toStdString();
         }
         if (const auto* item = labelsTable_->item(r, 4)) {
-            rule.textHeightM = std::max(0.01, parseNumber(item->text()).value_or(0.0));
+            // The cell shows 2 decimals; keep the stored value exact (0.125) unless the
+            // user changed the displayed text.
+            const QVariant orig = item->data(Qt::UserRole);
+            if (orig.isValid() && item->text() == formatNumber(orig.toDouble(), 2)) {
+                rule.textHeightM = orig.toDouble();
+            } else {
+                rule.textHeightM = std::max(0.01, parseNumber(item->text()).value_or(0.0));
+            }
         }
         out.labelSettings.rules.push_back(std::move(rule));
     }
@@ -1909,6 +1916,7 @@ void SettingsSheetDialog::populateLabelsTable(const irrigation::core::LabelSetti
         auto* tplItem = new QTableWidgetItem(QString::fromStdString(rule.templateText));
         auto* layerItem = new QTableWidgetItem(QString::fromStdString(rule.layer));
         auto* htItem = new QTableWidgetItem(formatNumber(rule.textHeightM, 2));
+        htItem->setData(Qt::UserRole, rule.textHeightM);
 
         labelsTable_->setItem(r, 0, typeItem);
         labelsTable_->setItem(r, 1, enItem);

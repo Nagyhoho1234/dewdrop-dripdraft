@@ -7,6 +7,7 @@
 #include <QtTest>
 
 #include <QAction>
+#include <QClipboard>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -25,7 +26,9 @@
 
 #include "cad_dialogs.hpp"
 #include "catalog_editor_window.hpp"
+#include "curve_fit_dialog.hpp"
 #include "curve_fit_panel.hpp"
+#include "hydraulic_dialogs.hpp"
 #include "number_locale.hpp"
 #include "settings_sheet_dialog.hpp"
 #include "irrigation/contracts/catalog.hpp"
@@ -52,6 +55,24 @@ struct HungarianLocaleScope {
     HungarianLocaleScope() { irrigation::ui::setNumberLocaleForTesting(QLocale(QLocale::Hungarian)); }
     ~HungarianLocaleScope() { irrigation::ui::setNumberLocaleForTesting(previous); }
 };
+
+// Same idea for any locale (Swedish: decimal comma, U+2212 minus in Qt's own output).
+struct LocaleScope {
+    QLocale previous = QLocale();
+    explicit LocaleScope(const QLocale& loc) { irrigation::ui::setNumberLocaleForTesting(loc); }
+    ~LocaleScope() { irrigation::ui::setNumberLocaleForTesting(previous); }
+};
+
+// Answers the next modal QMessageBox with `btn` (records that a prompt appeared).
+void answerPromptWith(QMessageBox::StandardButton btn, bool* appeared = nullptr) {
+    QTimer::singleShot(30, qApp, [btn, appeared]() {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (box) {
+            if (appeared) *appeared = true;
+            box->button(btn)->click();
+        }
+    });
+}
 
 void selectSection(CatalogEditorWindow& win, CatalogEditorWindow::Section sec) {
     auto* list = win.findChild<QListWidget*>(QStringLiteral("catalogGroupList"));
@@ -1033,6 +1054,269 @@ private slots:
         clickButton(editor, QStringLiteral("catalogApplyChangesButton"));
         QCOMPARE(editor.lastErrorCode(), ErrorCode::ValidationFailed);
         QVERIFY(editor.catalogSession().currentCatalog().supplierMultipliers[1].supplierCode != "SUP1");
+    }
+
+    // ---- Round 2 / R6 ----
+
+    void unitsDialogKeepsCentimeterAndUnrepresentableStoredUnits() {
+        using irrigation::core::LengthUnit;
+        irrigation::core::UnitSettings s;
+        s.importedCadBase = LengthUnit::Centimeter;
+        s.distance = static_cast<LengthUnit>(99);  // not offered by any combo
+        irrigation::ui::UnitSettingsDialog dlg(s);
+        auto* cad = dlg.findChild<QComboBox*>(QStringLiteral("unitCadBaseCombo"));
+        QVERIFY(cad != nullptr);
+        QVERIFY(cad->findData(static_cast<int>(LengthUnit::Centimeter)) >= 0);
+        dlg.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        QCOMPARE(dlg.unitSettings().importedCadBase, LengthUnit::Centimeter);
+        QCOMPARE(static_cast<int>(dlg.unitSettings().distance), 99);
+    }
+
+    void numberTextRoundTripsOnSwedishAndFallsBackForExoticSeparators() {
+        {
+            LocaleScope sv{QLocale(QLocale::Swedish)};
+            QCOMPARE(irrigation::ui::decimalSeparator(), QChar(','));
+            // Qt's own sv output uses U+2212 for negatives; ours must be plain ASCII.
+            const QString t = irrigation::ui::formatSignificant(-0.000123456789, 6);
+            QCOMPARE(t, QStringLiteral("-0,000123457"));
+            QCOMPARE(irrigation::ui::formatSignificant(1234567.0, 12), QStringLiteral("1234567"));
+            const QString big = irrigation::ui::formatSignificant(2.5e20, 3);
+            QVERIFY(!big.contains(QChar(0x00D7)) && !big.contains(QChar(0x2212)));
+            const auto back = irrigation::ui::parseNumber(big);
+            QVERIFY(back.has_value());
+            QVERIFY(std::abs(*back / 2.5e20 - 1.0) < 1e-9);
+            QCOMPARE(*irrigation::ui::parseNumber(t), -0.000123457);
+        }
+        {
+            // Persian decimal separator is U+066B: neither '.' nor ',' -> classic fallback.
+            const QLocale fa(QLocale::Persian);
+            const QString dp = fa.decimalPoint();
+            if (dp == QLatin1String(".") || dp == QLatin1String(",")) {
+                QSKIP("Persian locale data has an ASCII decimal separator on this Qt build");
+            }
+            LocaleScope s{fa};
+            QCOMPARE(QLocale().decimalPoint(), QStringLiteral("."));
+            QCOMPARE(irrigation::ui::decimalSeparator(), QChar('.'));
+            QDoubleSpinBox spin;
+            spin.setDecimals(2);
+            spin.setValue(1.5);
+            QCOMPARE(spin.text(), QStringLiteral("1.50"));
+        }
+    }
+
+    void sqlLikeOnNumericColumnUsesClassicTextAndCsvUsesListSeparator() {
+        for (const QLocale& loc : {QLocale(QLocale::Hungarian), QLocale(QLocale::Swedish)}) {
+            LocaleScope scope{loc};
+            auto session = irrigation::core::createCatalogSession();
+            QVERIFY(session->applyMutation("Seed", [](CatalogSnapshot& cat) {
+                irrigation::core::PipeCatalogItem p;
+                p.base.id = "P-A";
+                p.base.description = "Pipe, with comma";
+                p.base.supplierCode = "SUP1";
+                p.nominalDiameterMm = 25.5;
+                p.actualDiameterMm = 23.0;
+                p.roughnessC = 140.0;
+                cat.pipes.push_back(p);
+                return Status::success();
+            }).ok());
+            CatalogEditorWindow editor(std::move(session));
+            editor.show();
+            QApplication::processEvents();
+            triggerAction(editor, QStringLiteral("catalogActionSqlQuery"));
+            auto* dlg = editor.findChild<QDialog*>(QStringLiteral("catalogSqlQueryDialog"));
+            QVERIFY(dlg != nullptr);
+            auto* edit = dlg->findChild<QPlainTextEdit*>(QStringLiteral("sqlQueryEdit"));
+            auto* table = dlg->findChild<QTableWidget*>(QStringLiteral("sqlQueryResultsTable"));
+            edit->setPlainText(QStringLiteral(
+                "SELECT id, nominal_diameter_mm, description FROM pipes "
+                "WHERE nominal_diameter_mm LIKE '25.5%'"));
+            clickButton(*dlg, QStringLiteral("sqlQueryExecuteButton"));
+            QCOMPARE(table->rowCount(), 1);
+            QCOMPARE(table->item(0, 1)->text(), QStringLiteral("25,5"));  // displayed localized
+            // Localized text must NOT be what LIKE sees.
+            edit->setPlainText(QStringLiteral(
+                "SELECT id FROM pipes WHERE nominal_diameter_mm LIKE '25,5%'"));
+            clickButton(*dlg, QStringLiteral("sqlQueryExecuteButton"));
+            QCOMPARE(table->rowCount(), 0);
+
+            edit->setPlainText(QStringLiteral(
+                "SELECT id, nominal_diameter_mm, description FROM pipes"));
+            clickButton(*dlg, QStringLiteral("sqlQueryExecuteButton"));
+            clickButton(*dlg, QStringLiteral("sqlQueryCopyCsvButton"));
+            const QString csv = QApplication::clipboard()->text();
+            QCOMPARE(csv, QStringLiteral("id;nominal_diameter_mm;description\n"
+                                         "P-A;25,5;Pipe, with comma"));
+            dlg->hide();
+        }
+    }
+
+    void inspectorPromptsOnFilterAddUnitSwitchAndCloseButNotOnNozzlePicker() {
+        auto session = irrigation::core::createCatalogSession();
+        QVERIFY(session->applyMutation("Seed", [](CatalogSnapshot& cat) {
+            for (const char* id : {"P-1", "P-2"}) {
+                irrigation::core::PipeCatalogItem p;
+                p.base.id = id;
+                p.base.description = "Pipe";
+                p.base.supplierCode = "SUP1";
+                p.nominalDiameterMm = 25.0;
+                p.actualDiameterMm = 22.0;
+                p.roughnessC = 140.0;
+                cat.pipes.push_back(p);
+            }
+            return Status::success();
+        }).ok());
+        CatalogEditorWindow editor(std::move(session));
+        editor.show();
+        QApplication::processEvents();
+        selectSection(editor, CatalogEditorWindow::Section::Pipes);
+        auto* table = editor.findChild<QTableWidget*>(QStringLiteral("catalogItemTable"));
+        auto* descEdit = editor.findChild<QLineEdit*>(QStringLiteral("inspectorDescriptionEdit"));
+        auto* search = editor.findChild<QLineEdit*>(QStringLiteral("catalogSearchEdit"));
+        QVERIFY(table && descEdit && search);
+        table->selectRow(0);
+        QApplication::processEvents();
+
+        // Filter hiding the edited item: Cancel keeps filter text + pending edit.
+        descEdit->clear();
+        QTest::keyClicks(descEdit, QStringLiteral("edited"));
+        answerPromptWith(QMessageBox::Cancel);
+        search->setText(QStringLiteral("P-2"));
+        QApplication::processEvents();
+        QCOMPARE(search->text(), QString());
+        QCOMPARE(descEdit->text(), QStringLiteral("edited"));
+
+        // Unit preset switch: Cancel keeps the preset; Apply stores the edit.
+        answerPromptWith(QMessageBox::Cancel);
+        triggerAction(editor, QStringLiteral("catalogActionUnitsUs"));
+        QCOMPARE(editor.unitPreset(), UnitPreset::Metric);
+        QVERIFY(editor.findChild<QAction*>(QStringLiteral("catalogActionUnitsMetric"))->isChecked());
+        answerPromptWith(QMessageBox::Apply);
+        triggerAction(editor, QStringLiteral("catalogActionUnitsUs"));
+        QCOMPARE(editor.unitPreset(), UnitPreset::US);
+        QCOMPARE(editor.catalogSession().currentCatalog().pipes[0].base.description,
+                 std::string("edited"));
+
+        // Add: Discard drops the edit, then the add proceeds.
+        descEdit->clear();
+        QTest::keyClicks(descEdit, QStringLiteral("lost"));
+        answerPromptWith(QMessageBox::Discard);
+        triggerAction(editor, QStringLiteral("catalogActionAddItem"));
+        QCOMPARE(editor.catalogSession().currentCatalog().pipes.size(), std::size_t{3});
+        QCOMPARE(editor.catalogSession().currentCatalog().pipes[0].base.description,
+                 std::string("edited"));
+
+        // Undo with a pending edit prompts; Cancel leaves the catalog untouched.
+        descEdit->clear();
+        QTest::keyClicks(descEdit, QStringLiteral("pending"));
+        answerPromptWith(QMessageBox::Cancel);
+        QVERIFY(!editor.undoAction());
+        QCOMPARE(editor.catalogSession().currentCatalog().pipes.size(), std::size_t{3});
+        answerPromptWith(QMessageBox::Discard);
+        triggerAction(editor, QStringLiteral("catalogActionAddItem"));  // clears pending state
+
+        // Close with a pending edit prompts (cancel keeps the window open).
+        descEdit->clear();
+        QTest::keyClicks(descEdit, QStringLiteral("pending 2"));
+        answerPromptWith(QMessageBox::Cancel);
+        QVERIFY(!editor.close());
+        QVERIFY(editor.isVisible());
+    }
+
+    void outletNozzlePickerDoesNotMarkInspectorDirty() {
+        auto session = irrigation::core::createCatalogSession();
+        QVERIFY(session->applyMutation("Seed", [](CatalogSnapshot& cat) {
+            for (const char* id : {"NOZ-1", "NOZ-2"}) {
+                irrigation::core::NozzleCatalogItem n;
+                n.base.id = id;
+                n.base.description = id;
+                n.base.supplierCode = "SUP1";
+                cat.nozzles.push_back(n);
+            }
+            irrigation::core::OutletCatalogItem o;
+            o.base.id = "OUT-1";
+            o.base.description = "Outlet";
+            o.base.supplierCode = "SUP1";
+            cat.outlets.push_back(o);
+            return Status::success();
+        }).ok());
+        CatalogEditorWindow editor(std::move(session));
+        editor.show();
+        QApplication::processEvents();
+        selectSection(editor, CatalogEditorWindow::Section::Outlets);
+        auto* linkCombo = editor.findChild<QComboBox*>(QStringLiteral("inspectorOutletLinkNozzleCombo"));
+        auto* search = editor.findChild<QLineEdit*>(QStringLiteral("catalogSearchEdit"));
+        QVERIFY(linkCombo && search);
+        linkCombo->setCurrentIndex(linkCombo->findData(QStringLiteral("NOZ-2")));
+        bool appeared = false;
+        answerPromptWith(QMessageBox::Discard, &appeared);
+        search->setText(QStringLiteral("OUT"));
+        QApplication::processEvents();
+        QTest::qWait(80);
+        QVERIFY2(!appeared, "picking a nozzle in the link combo must not be an unapplied edit");
+
+        // Adding a link IS an edit.
+        clickButton(editor, QStringLiteral("inspectorOutletAddLinkedNozzleButton"));
+        answerPromptWith(QMessageBox::Cancel, &appeared);
+        search->setText(QStringLiteral("OUT-"));
+        QApplication::processEvents();
+        QTest::qWait(80);
+        QVERIFY(appeared);
+    }
+
+    void legacyCurveFitDialogFitsPumpsInLitersPerSecond() {
+        irrigation::ui::CurveFitDialog dlg;
+        dlg.setCurveKind(irrigation::core::CurveFitKind::PumpHeadFlow);
+        // H = -0.5*Q^2 + Q + 30, Q in L/s (hand-computed).
+        dlg.setDataPoints({{0.0, 30.0}, {1.0, 30.5}, {2.0, 30.0}, {4.0, 26.0}});
+        auto* t = dlg.findChild<QTableWidget*>(QStringLiteral("curvePointsTable"));
+        QVERIFY(t != nullptr);
+        QVERIFY2(t->horizontalHeaderItem(0)->text().contains(QStringLiteral("L/s")),
+                 qPrintable(t->horizontalHeaderItem(0)->text()));
+        QVERIFY(dlg.calculateFit());
+        QVERIFY(std::abs(dlg.lastResult()->coeffA + 0.5) < 1e-6);
+        QVERIFY(std::abs(dlg.lastResult()->coeffB - 1.0) < 1e-6);
+    }
+
+    void curveFitPointTextRoundTripsUnderSwedishLocale() {
+        LocaleScope sv{QLocale(QLocale::Swedish)};
+        irrigation::ui::CurveFitDialog dlg;
+        dlg.setCurveKind(irrigation::core::CurveFitKind::ValveHeadlossPower);
+        const std::vector<irrigation::core::DataPoint> pts = {{-1.5, 2.25}, {3.5, 4.0}};
+        dlg.setDataPoints(pts);
+        const auto back = dlg.dataPoints();
+        QCOMPARE(back.size(), pts.size());
+        QCOMPARE(back[0].x, -1.5);
+        QCOMPARE(back[0].y, 2.25);
+        auto* t = dlg.findChild<QTableWidget*>(QStringLiteral("curvePointsTable"));
+        QCOMPARE(t->item(0, 0)->text(), QStringLiteral("-1,5"));
+    }
+
+    void settingsLabelRuleHeightStaysExactUnlessEdited() {
+        irrigation::ui::SettingsSheetState st;
+        irrigation::core::LabelRule rule;
+        rule.targetType = irrigation::core::EntityType::Pipe;
+        rule.templateText = "X";
+        rule.textHeightM = 0.125;
+        st.labelSettings.rules = {rule};
+        {
+            irrigation::ui::SettingsSheetDialog dlg(st, irrigation::ui::SettingsTab::Names);
+            QTimer::singleShot(20, &dlg, [&dlg]() {
+                dlg.findChild<QPushButton*>(QStringLiteral("settingsOkButton"))->click();
+            });
+            QCOMPARE(dlg.exec(), static_cast<int>(QDialog::Accepted));
+            QCOMPARE(dlg.state().labelSettings.rules.at(0).textHeightM, 0.125);
+        }
+        {
+            irrigation::ui::SettingsSheetDialog dlg(st, irrigation::ui::SettingsTab::Names);
+            auto* t = dlg.findChild<QTableWidget*>(QStringLiteral("settingsLabelsTable"));
+            QVERIFY(t != nullptr);
+            t->item(0, 4)->setText(QStringLiteral("0.5"));
+            QTimer::singleShot(20, &dlg, [&dlg]() {
+                dlg.findChild<QPushButton*>(QStringLiteral("settingsOkButton"))->click();
+            });
+            QCOMPARE(dlg.exec(), static_cast<int>(QDialog::Accepted));
+            QCOMPARE(dlg.state().labelSettings.rules.at(0).textHeightM, 0.5);
+        }
     }
 };
 

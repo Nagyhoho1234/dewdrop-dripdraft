@@ -661,6 +661,7 @@ private:
     std::vector<std::pair<QString, QString>> savedQueries_;
     bool warnBeforeDelete_ = true;
     bool inspectorDirty_ = false;
+    QString appliedFilterText_;
     bool inspectorLoading_ = false;
     std::optional<std::size_t> inspectedIndex_;
     Section inspectedSection_ = Section::Pipes;

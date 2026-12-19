@@ -52,7 +52,7 @@ QString entityTypeName(irrigation::core::EntityType type) {
 }
 
 QString fmtPt(const irrigation::core::Point2D& p) {
-    return QStringLiteral("(%1, %2) m").arg(formatNumber(p.x, 3)).arg(formatNumber(p.y, 3));
+    return QStringLiteral("(%1) m").arg(formatPair(p.x, p.y, 3));
 }
 
 QString roleName(irrigation::core::PipeNetworkRole role) {

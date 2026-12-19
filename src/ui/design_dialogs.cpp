@@ -701,9 +701,8 @@ void ViewErrorsDialog::populateTable() {
                 rawX, LengthUnit::Meter, units_.distance);
             const double dy = irrigation::core::convertLength(
                 rawY, LengthUnit::Meter, units_.distance);
-            locText = QStringLiteral("(%1, %2) %3")
-                          .arg(formatNumber(dx, prec))
-                          .arg(formatNumber(dy, prec))
+            locText = QStringLiteral("(%1) %2")
+                          .arg(formatPair(dx, dy, prec))
                           .arg(dSym);
         }
         table_->setItem(row, 3, new QTableWidgetItem(locText));

@@ -2451,6 +2451,7 @@ UnitSettingsDialog::UnitSettingsDialog(
         auto* c = new QComboBox(this);
         c->setObjectName(objName);
         c->addItem(tr("Meters (m)"), static_cast<int>(LengthUnit::Meter));
+        c->addItem(tr("Centimeters (cm)"), static_cast<int>(LengthUnit::Centimeter));
         c->addItem(tr("Millimeters (mm)"), static_cast<int>(LengthUnit::Millimeter));
         c->addItem(tr("Feet (ft)"), static_cast<int>(LengthUnit::Foot));
         c->addItem(tr("Inches (in)"), static_cast<int>(LengthUnit::Inch));
@@ -2539,8 +2540,14 @@ UnitSettingsDialog::UnitSettingsDialog(
 
 void UnitSettingsDialog::loadIntoWidgets(const irrigation::core::UnitSettings& s) {
     auto selectInt = [](QComboBox* c, int val) {
-        const int idx = c->findData(val);
-        if (idx >= 0) c->setCurrentIndex(idx);
+        int idx = c->findData(val);
+        if (idx < 0) {
+            // A stored value this combo cannot normally offer: keep it selectable so
+            // OK never silently rewrites it to another unit.
+            c->addItem(tr("Other (%1)").arg(val), val);
+            idx = c->count() - 1;
+        }
+        c->setCurrentIndex(idx);
     };
     selectInt(presetCombo_, static_cast<int>(s.preset));
     selectInt(distanceCombo_, static_cast<int>(s.distance));

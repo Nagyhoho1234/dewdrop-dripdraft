@@ -29,7 +29,7 @@ using irrigation::core::DataPoint;
 constexpr int kDefaultInitialRows = 3;
 
 QString formatSig(double value, int precision = 6) {
-    return numberLocale().toString(value, 'g', precision);
+    return formatSignificant(value, precision);
 }
 
 QString formatErrorMessage(const irrigation::core::Result<irrigation::core::CurveFitResult>& res,
@@ -280,7 +280,7 @@ void CurveFitDialog::updateKindMetadata() {
             break;
         case CurveFitKind::PumpHeadFlow:
             pointsTable_->setHorizontalHeaderLabels(
-                {tr("Flow Q (m\u00B3/h)"), tr("Head H (m)")});
+                {tr("Flow Q (L/s)"), tr("Head H (m)")});  // engine pump curve: Q in L/s
             equationHintLabel_->setText(
                 tr("Quadratic pump curve: H = A \u00B7 Q\u00B2 + B \u00B7 Q + C."));
             coeffANameLabel_->setText(tr("A (coeffA):"));
@@ -418,8 +418,8 @@ void CurveFitDialog::setDataPoints(const std::vector<DataPoint>& points) {
     pointsTable_->setRowCount(static_cast<int>(points.size()));
     for (int i = 0; i < static_cast<int>(points.size()); ++i) {
         const auto& pt = points[static_cast<std::size_t>(i)];
-        pointsTable_->setItem(i, 0, new QTableWidgetItem(numberLocale().toString(pt.x, 'g', 12)));
-        pointsTable_->setItem(i, 1, new QTableWidgetItem(numberLocale().toString(pt.y, 'g', 12)));
+        pointsTable_->setItem(i, 0, new QTableWidgetItem(formatSignificant(pt.x, 12)));
+        pointsTable_->setItem(i, 1, new QTableWidgetItem(formatSignificant(pt.y, 12)));
     }
     updatingTable_ = false;
     clearResultDisplay();

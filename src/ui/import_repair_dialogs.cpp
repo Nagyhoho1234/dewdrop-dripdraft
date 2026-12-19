@@ -969,9 +969,8 @@ RepairSummaryDialog::RepairSummaryDialog(
                 d.location->x, irrigation::core::LengthUnit::Meter, units.distance);
             const double ly = irrigation::core::convertLength(
                 d.location->y, irrigation::core::LengthUnit::Meter, units.distance);
-            locText = QStringLiteral("(%1, %2) %3")
-                          .arg(formatNumber(lx, 2))
-                          .arg(formatNumber(ly, 2))
+            locText = QStringLiteral("(%1) %2")
+                          .arg(formatPair(lx, ly, 2))
                           .arg(unitSym);
         }
 

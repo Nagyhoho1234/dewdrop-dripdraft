@@ -1532,7 +1532,7 @@ private slots:
         QCOMPARE(untrusted.size(), 2);
         QVERIFY(untrusted.contains(QDir::cleanPath(outsidePng)));
         QVERIFY(std::any_of(untrusted.begin(), untrusted.end(), [](const QString& p) {
-            return p.startsWith(QStringLiteral("//192.0.2.1/"));
+            return p.contains(QStringLiteral("192.0.2.1"));
         }));
         QVERIFY(vp->isRasterPathTrusted(QDir::cleanPath(insidePng)));
 

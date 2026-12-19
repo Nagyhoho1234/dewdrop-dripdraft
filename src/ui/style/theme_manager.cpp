@@ -51,7 +51,9 @@ void applyColorGroupRoles(QPalette& palette,
     palette.setColor(group, QPalette::HighlightedText, highlightedText);
     palette.setColor(group, QPalette::Link, disabled ? t.textDisabled : t.accent);
     palette.setColor(group, QPalette::LinkVisited, disabled ? t.textDisabled : t.accentPressed);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
     palette.setColor(group, QPalette::Accent, disabled ? t.borderStrong : t.accent);
+#endif
 
     palette.setColor(group, QPalette::Light, t.surface);
     palette.setColor(group, QPalette::Midlight, t.surfaceElevated);

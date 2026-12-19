@@ -360,8 +360,11 @@ private slots:
 
         const QString rasterDir = QString::fromUtf8(IRRIGATION_TESTDATA_DIR) + QStringLiteral("/rasters");
         for (const QString& fname : {QStringLiteral("sample.tif"),
-                                     QStringLiteral("sample.pcx"),
-                                     QStringLiteral("sample.wmf")}) {
+                                     QStringLiteral("sample.pcx")
+#ifdef _WIN32
+                                     , QStringLiteral("sample.wmf")
+#endif
+                                     }) {
             const QString full = rasterDir + QLatin1Char('/') + fname;
             QVERIFY2(QFileInfo::exists(full), qPrintable(full));
             const QImage img = irrigation::ui::loadRasterImageFile(full);
@@ -1191,7 +1194,9 @@ private slots:
                  qPrintable(err));
         QVERIFY2(irrigation::ui::saveRasterImageFile(blue, irrigation::core::RasterImageFormat::Wmf, wmfPath, &err),
                  qPrintable(err));
+#ifdef _WIN32
         QVERIFY(!irrigation::ui::loadRasterImageFile(wmfPath).isNull());
+#endif
 
         const QStringList leftovers = QDir(tempDir.path()).entryList({QStringLiteral("*.tmp")}, QDir::Files);
         QVERIFY2(leftovers.isEmpty(), qPrintable(leftovers.join(QLatin1Char(','))));

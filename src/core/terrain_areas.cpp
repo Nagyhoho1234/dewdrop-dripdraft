@@ -838,6 +838,16 @@ bool edgesProperlyCrossTin(const TinVertex& a, const TinVertex& b,
     return o1 * o2 < 0 && o3 * o4 < 0;
 }
 
+// Same exact test on world coordinates.
+bool segmentsProperlyCrossExact(const Point2D& a, const Point2D& b,
+                                const Point2D& c, const Point2D& d) {
+    const int o1 = signOf(robust::orient2d(a.x, a.y, b.x, b.y, c.x, c.y));
+    const int o2 = signOf(robust::orient2d(a.x, a.y, b.x, b.y, d.x, d.y));
+    const int o3 = signOf(robust::orient2d(c.x, c.y, d.x, d.y, a.x, a.y));
+    const int o4 = signOf(robust::orient2d(c.x, c.y, d.x, d.y, b.x, b.y));
+    return o1 * o2 < 0 && o3 * o4 < 0;
+}
+
 int findEdgeSlot(const BwTriangle& tri, int u, int v) noexcept {
     for (int e = 0; e < 3; ++e) {
         const int e0 = tri.v[e];
@@ -873,7 +883,8 @@ int oppositeVertexBw(const BwTriangle& tri, int u, int v) noexcept {
 //   contains it and restoring the Delaunay property with Lawson flips. A vertex that
 //   still cannot be inserted is reported (never silently skipped).
 // * Constraint segments are recovered by edge flipping (Sloan), followed by Lawson
-//   restoration of the newly created non-constraint edges.
+//   restoration of the newly created non-constraint edges. A constraint edge already
+//   in the mesh is never flipped: a segment that would have to cross it is reported.
 // ----------------------------------------------------------------------------
 class RobustCdt {
 public:
@@ -976,6 +987,12 @@ public:
     [[nodiscard]] const std::vector<TinEdge>& unrecoveredConstraints() const noexcept { return unrecovered_; }
     [[nodiscard]] int fallbackInsertions() const noexcept { return fallbackInsertions_; }
 
+    // Test hook: insert every vertex through fallbackInsert(). With exact predicates the
+    // Bowyer-Watson cavity of a Delaunay triangulation is always valid (the conflict
+    // region is star-shaped from p and a point on a cavity edge is strictly inside the
+    // circumcircles on both sides), so valid input never reaches the fallback on its own.
+    void setForceFallbackInsertion(bool force) noexcept { forceFallback_ = force; }
+
 private:
     static constexpr int kHintDim = 64;
 
@@ -989,6 +1006,7 @@ private:
     std::vector<int> uninserted_;
     std::vector<TinEdge> unrecovered_;
     int fallbackInsertions_ = 0;
+    bool forceFallback_ = false;
     const std::set<TinEdge>* constraintSet_ = nullptr;
 
     // Scratch buffers reused across insertions.
@@ -1329,6 +1347,9 @@ private:
                 return false;
             }
         }
+        if (forceFallback_) {
+            return fallbackInsert(p, seed);
+        }
 
         nextStamp();
         cavity_.clear();
@@ -1599,6 +1620,15 @@ private:
                 return false;
             }
         }
+        // Never flip out a constraint segment that is already a mesh edge: a segment
+        // crossing it cannot coexist with it, so this one is reported as unrecovered and
+        // the earlier one is kept (constraints are split at crossings before recovery,
+        // so this only guards inputs that splitting could not resolve).
+        for (const TinEdge& e : crossing) {
+            if (isConstraintEdge(e.a, e.b)) {
+                return false;
+            }
+        }
 
         std::vector<TinEdge> newlyCreated;
         const std::size_t maxFlipSteps =
@@ -1746,7 +1776,7 @@ public:
     bool hasAnyFeatures = false;
     bool hasValidTriangulation = false;
 
-    static TerrainTin build(const Project& project) {
+    static TerrainTin build(const Project& project, const TerrainTinTestOptions& testOptions = {}) {
         TerrainTin tin;
 
         struct AccumVertex {
@@ -1852,7 +1882,7 @@ public:
 
         // Split constraint segments at proper intersections using a spatial grid.
         std::vector<TinEdge> workEdges(constraintSet.begin(), constraintSet.end());
-        if (!workEdges.empty()) {
+        if (!workEdges.empty() && !testOptions.skipConstraintSplitting) {
             const int gDim = std::clamp(
                 static_cast<int>(std::sqrt(static_cast<double>(workEdges.size()))), 4, 128);
             UniformGridIndex edgeBuildGrid;
@@ -1911,17 +1941,20 @@ public:
                         std::max(c.y, d.y) < std::min(a.y, b.y) - kVertexMergeTol) {
                         continue;
                     }
-                    if (segmentsProperlyCross(a, b, c, d, 1e-8)) {
+                    // Exact predicates: any proper crossing, however close to an endpoint
+                    // or however short the segments, would otherwise reach constraint
+                    // recovery as two segments that cannot both be mesh edges.
+                    if (segmentsProperlyCrossExact(a, b, c, d)) {
                         const double dx1 = b.x - a.x;
                         const double dy1 = b.y - a.y;
                         const double dx2 = d.x - c.x;
                         const double dy2 = d.y - c.y;
                         const double denom = dx1 * dy2 - dy1 * dx2;
-                        if (std::abs(denom) <= 1e-18) {
-                            continue;
+                        if (denom == 0.0 || !std::isfinite(denom)) {
+                            continue;  // lines not parallel (exact test), but the float denominator underflowed
                         }
-                        const double t1 = ((c.x - a.x) * dy2 - (c.y - a.y) * dx2) / denom;
-                        const double t2 = ((c.x - a.x) * dy1 - (c.y - a.y) * dx1) / denom;
+                        const double t1 = std::clamp(((c.x - a.x) * dy2 - (c.y - a.y) * dx2) / denom, 0.0, 1.0);
+                        const double t2 = std::clamp(((c.x - a.x) * dy1 - (c.y - a.y) * dx1) / denom, 0.0, 1.0);
                         const Point2D ix{a.x + t1 * dx1, a.y + t1 * dy1};
                         const double z1 = tin.worldVertices_[e1.a].z +
                                           t1 * (tin.worldVertices_[e1.b].z - tin.worldVertices_[e1.a].z);
@@ -1983,22 +2016,35 @@ public:
             tin.vertGrid_.insertPoint(static_cast<int>(k), vk.x, vk.y);
         }
 
-        // Split any constraint segment that passes through an existing vertex (via vertGrid_).
+        // Split any constraint segment that passes through an existing vertex (via vertGrid_):
+        // vertices exactly on the open segment (exact orientation test, at any distance
+        // from the endpoints) and vertices within kSegmentMatchTol of its interior.
         std::set<TinEdge> finalConstraints;
         for (const auto& edge : workEdges) {
             if (edge.a == edge.b) {
                 continue;
             }
+            if (testOptions.skipConstraintSplitting) {
+                finalConstraints.insert(edge);
+                continue;
+            }
             const Point2D a{tin.worldVertices_[edge.a].x, tin.worldVertices_[edge.a].y};
             const Point2D b{tin.worldVertices_[edge.b].x, tin.worldVertices_[edge.b].y};
+            // Order split points by their offset from a along the dominant axis: exact
+            // and monotone for collinear points, unlike a rounded parameter t.
+            const bool alongX = std::abs(b.x - a.x) >= std::abs(b.y - a.y);
+            const double dirSign = alongX ? ((b.x >= a.x) ? 1.0 : -1.0) : ((b.y >= a.y) ? 1.0 : -1.0);
+            const auto sortKey = [&](const Point2D& p) {
+                return dirSign * (alongX ? (p.x - a.x) : (p.y - a.y));
+            };
             const double qMinX = std::min(a.x, b.x) - kSegmentMatchTol;
             const double qMaxX = std::max(a.x, b.x) + kSegmentMatchTol;
             const double qMinY = std::min(a.y, b.y) - kSegmentMatchTol;
             const double qMaxY = std::max(a.y, b.y) + kSegmentMatchTol;
 
             std::vector<std::pair<double, int>> splits;
-            splits.emplace_back(0.0, edge.a);
-            splits.emplace_back(1.0, edge.b);
+            splits.emplace_back(sortKey(a), edge.a);
+            splits.emplace_back(sortKey(b), edge.b);
 
             tin.vertGrid_.visitBbox(qMinX, qMinY, qMaxX, qMaxY, [&](int ki) {
                 if (ki == edge.a || ki == edge.b) {
@@ -2008,9 +2054,15 @@ public:
                 if (vk.x < qMinX || vk.x > qMaxX || vk.y < qMinY || vk.y > qMaxY) {
                     return;
                 }
-                const auto proj = projectOntoSegment(Point2D{vk.x, vk.y}, a, b);
-                if (proj.distance <= kSegmentMatchTol && proj.t > 1e-8 && proj.t < 1.0 - 1e-8) {
-                    splits.emplace_back(proj.t, ki);
+                const Point2D pk{vk.x, vk.y};
+                const bool exactlyOnOpenSegment =
+                    robust::orient2d(a.x, a.y, b.x, b.y, pk.x, pk.y) == 0.0 &&
+                    (alongX ? (pk.x > std::min(a.x, b.x) && pk.x < std::max(a.x, b.x))
+                            : (pk.y > std::min(a.y, b.y) && pk.y < std::max(a.y, b.y)));
+                const auto proj = projectOntoSegment(pk, a, b);
+                if (exactlyOnOpenSegment ||
+                    (proj.distance <= kSegmentMatchTol && proj.t > 1e-8 && proj.t < 1.0 - 1e-8)) {
+                    splits.emplace_back(sortKey(pk), ki);
                 }
             });
             std::sort(splits.begin(), splits.end());
@@ -2107,6 +2159,7 @@ public:
         }
 
         RobustCdt cdt(std::move(pts));
+        cdt.setForceFallbackInsertion(testOptions.forceFallbackInsertion);
         if (!cdt.triangulate(insertOrder)) {
             return tin;
         }
@@ -2114,6 +2167,7 @@ public:
         tin.triangles_ = cdt.realTriangles();
         tin.uninsertedVertices_ = cdt.uninsertedVertices();
         tin.unrecoveredConstraints_ = cdt.unrecoveredConstraints();
+        tin.fallbackInsertions_ = cdt.fallbackInsertions();
         tin.buildTriangulationDiagnostics();
 
         tin.hasValidTriangulation = !tin.triangles_.empty();
@@ -2157,6 +2211,7 @@ public:
             snap.unrecoveredConstraintEdges.emplace_back(e.a, e.b);
         }
         snap.diagnostics = diagnostics_;
+        snap.fallbackInsertionCount = fallbackInsertions_;
         return snap;
     }
 
@@ -2285,6 +2340,7 @@ private:
     std::vector<Point3D> worldVertices_;
     std::vector<int> uninsertedVertices_;
     std::vector<TinEdge> unrecoveredConstraints_;
+    int fallbackInsertions_ = 0;
     std::vector<Diagnostic> diagnostics_;
     std::vector<TinEdge> constraintEdges_;
     std::vector<TinTriangle> triangles_;
@@ -2415,6 +2471,9 @@ std::vector<std::vector<Point2D>> chainConnectedPolylines(
 
 class TerrainEngine final : public ITerrainEngine {
 public:
+    TerrainEngine() = default;
+    explicit TerrainEngine(const TerrainTinTestOptions& testOptions) : testOptions_(testOptions) {}
+
     Result<EntityId> addContour(Project& project,
                                 const ContourEntity& contour,
                                 double simplificationToleranceM) const override {
@@ -2585,7 +2644,9 @@ public:
     ElevationSampleResult sampleElevation(const Project& project,
                                           const Point2D& pt) const override {
         const auto tin = getOrBuildTin(project);
-        return tin->sample(pt);
+        ElevationSampleResult result = tin->sample(pt);
+        result.triangulationDiagnostics = tin->diagnostics();
+        return result;
     }
 
     NodeElevationUpdateSummary interpolateProjectNodeElevations(Project& project) const override {
@@ -2714,16 +2775,25 @@ public:
                 {d});
         };
 
+        // Whenever the TIN was consulted, its own diagnostics travel with the result.
+        const auto withTinDiagnostics = [&](Result<double> r) {
+            if (cachedTin) {
+                const auto& tinDiags = cachedTin->diagnostics();
+                r.diagnostics.insert(r.diagnostics.begin(), tinDiags.begin(), tinDiags.end());
+            }
+            return r;
+        };
         const auto zA = resolveZ(pipe->startNodeId, *startEnt, *pA);
         if (!zA.ok()) {
-            return zA;
+            return withTinDiagnostics(zA);
         }
         const auto zB = resolveZ(pipe->endNodeId, *endEnt, *pB);
         if (!zB.ok()) {
-            return zB;
+            return withTinDiagnostics(zB);
         }
 
-        return Result<double>::success(computePipe3DLengthM(*pA, *zA.value, *pB, *zB.value));
+        return withTinDiagnostics(
+            Result<double>::success(computePipe3DLengthM(*pA, *zA.value, *pB, *zB.value)));
     }
 
 private:
@@ -2735,7 +2805,7 @@ private:
                 return cachedTin_;
             }
         }
-        auto built = std::make_shared<TerrainTin>(TerrainTin::build(project));
+        auto built = std::make_shared<TerrainTin>(TerrainTin::build(project, testOptions_));
         {
             std::lock_guard<std::mutex> lock(cacheMutex_);
             cachedFingerprint_ = fp;
@@ -2744,6 +2814,7 @@ private:
         return built;
     }
 
+    TerrainTinTestOptions testOptions_;
     mutable std::mutex cacheMutex_;
     mutable TerrainFingerprint cachedFingerprint_;
     mutable std::shared_ptr<const TerrainTin> cachedTin_;
@@ -3207,6 +3278,19 @@ bool alignOutletWithRing(Project& project,
             normalizeAngleDeg360(bisectorDeg - 0.5 * fixedArcDeg);
         outlet->wettedRadius->startAngleDeg = fixedStartDeg;
         outlet->orientationDeg = fixedStartDeg;
+        // The sector was centred for fixedArcDeg, so the entity must carry that arc
+        // (a stale entity arc would draw an off-centre sector). Q is the nozzle's and
+        // stays; the intensity of the (now correct) sector follows from it.
+        const bool arcChanged = std::abs(outlet->arcDeg - fixedArcDeg) > 1e-9 ||
+                                std::abs(outlet->wettedRadius->includedAngleDeg - fixedArcDeg) > 1e-9;
+        outlet->wettedRadius->includedAngleDeg = fixedArcDeg;
+        outlet->arcDeg = fixedArcDeg;
+        if (arcChanged && throwRadiusM > 0.0 && outlet->flowLh > 0.0) {
+            const double sectorAreaM2 = kPi * throwRadiusM * throwRadiusM * (fixedArcDeg / 360.0);
+            if (sectorAreaM2 > kGeomEps) {
+                outlet->intensityMmh = outlet->flowLh / sectorAreaM2;
+            }
+        }
         return true;
     }
 
@@ -3787,6 +3871,12 @@ TerrainTriangulationSnapshot buildTerrainTriangulationSnapshot(const Project& pr
     return TerrainTin::build(project).snapshot();
 }
 
+TerrainTriangulationSnapshot buildTerrainTriangulationSnapshot(
+    const Project& project,
+    const TerrainTinTestOptions& testOptions) {
+    return TerrainTin::build(project, testOptions).snapshot();
+}
+
 std::vector<Point2D> simplifyPolylineDouglasPeucker(
     const std::vector<Point2D>& points,
     double toleranceM) {
@@ -3829,6 +3919,10 @@ double computePipe3DLengthM(const Point2D& a, double zA, const Point2D& b, doubl
 
 std::unique_ptr<ITerrainEngine> createTerrainEngine() {
     return std::make_unique<TerrainEngine>();
+}
+
+std::unique_ptr<ITerrainEngine> createTerrainEngineForTesting(const TerrainTinTestOptions& testOptions) {
+    return std::make_unique<TerrainEngine>(testOptions);
 }
 
 std::unique_ptr<IIrrigationAreaEngine> createIrrigationAreaEngine() {

@@ -24,6 +24,9 @@ struct ElevationSampleResult {
     bool exactFeatureMatch = false;
     bool outsideSupportedDomain = false;
     std::string warningMessage;
+    // Problems of the terrain triangulation the sample was taken from (vertices or
+    // contour segments it could not honour). Empty for every valid input.
+    std::vector<Diagnostic> triangulationDiagnostics;
 };
 
 struct ConvertToElevationsParams {
@@ -61,9 +64,27 @@ struct TerrainTriangulationSnapshot {
     std::vector<int> uninsertedVertices;
     std::vector<std::pair<int, int>> unrecoveredConstraintEdges;
     std::vector<Diagnostic> diagnostics;
+    // Vertices inserted by the split-and-flip fallback instead of the Bowyer-Watson
+    // cavity (QA only; 0 for every input the exact predicates handle directly).
+    int fallbackInsertionCount = 0;
 };
 
 [[nodiscard]] TerrainTriangulationSnapshot buildTerrainTriangulationSnapshot(const Project& project);
+
+// Test hooks (QA only, never used by the application): they let tests reach
+// triangulation code paths that valid input never takes.
+struct TerrainTinTestOptions {
+    // Insert every vertex through the split-and-flip fallback instead of the
+    // Bowyer-Watson cavity.
+    bool forceFallbackInsertion = false;
+    // Hand the raw contour segments to constraint recovery without splitting them at
+    // crossings or at vertices lying on them.
+    bool skipConstraintSplitting = false;
+};
+
+[[nodiscard]] TerrainTriangulationSnapshot buildTerrainTriangulationSnapshot(
+    const Project& project,
+    const TerrainTinTestOptions& testOptions);
 
 // Pure geometry utilities.
 [[nodiscard]] std::vector<Point2D> simplifyPolylineDouglasPeucker(
@@ -197,6 +218,9 @@ public:
 };
 
 [[nodiscard]] std::unique_ptr<ITerrainEngine> createTerrainEngine();
+// QA only: a terrain engine whose triangulations use the given test options.
+[[nodiscard]] std::unique_ptr<ITerrainEngine> createTerrainEngineForTesting(
+    const TerrainTinTestOptions& testOptions);
 [[nodiscard]] std::unique_ptr<IIrrigationAreaEngine> createIrrigationAreaEngine();
 
 }  // namespace irrigation::core

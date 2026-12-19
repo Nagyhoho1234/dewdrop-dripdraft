@@ -327,7 +327,14 @@ void ToolbarCustomizeDialog::onNewToolbarClicked() {
     if (!ok || name.isEmpty()) {
         return;
     }
-    const QString objName = QStringLiteral("customToolbar_%1").arg(entries_.size() + 1);
+    // entries_.size()+1 collides with a surviving entry after a delete; pick a free id.
+    QString objName;
+    for (int n = 1;; ++n) {
+        objName = QStringLiteral("customToolbar_%1").arg(n);
+        const bool taken = std::any_of(entries_.begin(), entries_.end(),
+                                       [&](const ToolbarEntryInfo& e) { return e.objectName == objName; });
+        if (!taken) break;
+    }
     ToolbarEntryInfo info;
     info.objectName = objName;
     info.title = name;

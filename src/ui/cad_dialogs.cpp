@@ -651,7 +651,7 @@ EntityPropertiesDialog::EntityPropertiesDialog(
                 out->riserId);
         }
         doubleSpin1_ = makeSpin(0.0, 1e6, toPressDisp(out->targetPressureM), 2, pSym, QStringLiteral("entityOutletPressureSpin"), box);
-        doubleSpin2_ = makeSpin(0.0, 1e7, toFlowDispLh(out->flowLh), 2, fSym, QStringLiteral("entityOutletFlowSpin"), box);
+        doubleSpin2_ = makeSpin(0.0, 1e7, toFlowDispLh(out->flowLh), 5, fSym, QStringLiteral("entityOutletFlowSpin"), box);
         doubleSpin3_ = makeSpin(1.0, 360.0, out->arcDeg, 1, QStringLiteral("\u00B0"), QStringLiteral("entityOutletArcSpin"), box);
         doubleSpin4_ = makeSpin(-360.0, 360.0, out->orientationDeg, 1, QStringLiteral("\u00B0"), QStringLiteral("entityOrientationSpin"), box);
         auto* roRadius = new QLineEdit(QStringLiteral("%1 %2").arg(toDistDisp(out->radiusM), 0, 'f', 2).arg(dSym), box);
@@ -886,6 +886,28 @@ EntityPropertiesDialog::EntityPropertiesDialog(
         if (prim->kind == irrigation::core::GeometricPrimitiveKind::Rectangle) {
             isRectangle_ = true;
             const auto bounds = irrigation::core::computeEntityBounds(*ent);
+            if (bounds.valid) {
+                rectOrigMin_ = bounds.min;
+                rectOrigWidthM_ = bounds.width();
+                rectOrigHeightM_ = bounds.height();
+            }
+            {
+                // A rectangle stored with rotated corners cannot be described by
+                // lower-left + width + height; editing those would flatten it to its
+                // bounding box, so such rectangles are shown read-only.
+                const auto& pts = prim->points;
+                const double scale = std::max({1.0, bounds.valid ? bounds.width() : 0.0,
+                                               bounds.valid ? bounds.height() : 0.0});
+                const double tol = 1e-9 * scale;
+                for (std::size_t i = 0; i < pts.size(); ++i) {
+                    const auto& a = pts[i];
+                    const auto& b = pts[(i + 1) % pts.size()];
+                    if (std::abs(a.x - b.x) > tol && std::abs(a.y - b.y) > tol) {
+                        rectRotated_ = true;
+                        break;
+                    }
+                }
+            }
             auto* rectBox = new QGroupBox(tr("Rectangle Dimensions (%1)").arg(dSym), this);
             auto* rectForm = new QFormLayout(rectBox);
 
@@ -898,6 +920,11 @@ EntityPropertiesDialog::EntityPropertiesDialog(
             rectForm->addRow(tr("Lower-Left Y:"), rectLowerLeftYSpin_);
             rectForm->addRow(tr("Width:"), rectWidthSpin_);
             rectForm->addRow(tr("Height:"), rectHeightSpin_);
+            if (rectRotated_) {
+                rectBox->setEnabled(false);
+                rectBox->setToolTip(tr("This rectangle is rotated; its dimensions cannot be "
+                                       "edited here without changing its shape."));
+            }
             root->addWidget(rectBox);
         } else if (prim->kind == irrigation::core::GeometricPrimitiveKind::Text) {
             isText_ = true;
@@ -916,12 +943,24 @@ EntityPropertiesDialog::EntityPropertiesDialog(
         }
     }
 
+    for (const auto* sp : findChildren<QDoubleSpinBox*>()) {
+        initialSpinValues_[sp] = sp->value();
+    }
+
     auto* buttons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &EntityPropertiesDialog::onAcceptClicked);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     root->addStretch(1);
     root->addWidget(buttons);
+}
+
+bool EntityPropertiesDialog::spinChanged(const QDoubleSpinBox* sp) const {
+    if (!sp) {
+        return false;
+    }
+    const auto it = initialSpinValues_.find(sp);
+    return it == initialSpinValues_.end() || it->second != sp->value();
 }
 
 bool EntityPropertiesDialog::wasApplied() const {
@@ -974,6 +1013,8 @@ void EntityPropertiesDialog::onAcceptClicked() {
             v, units_.precipitation, irrigation::core::PrecipitationUnit::MillimetersPerHour);
     };
 
+    auto chg = [this](const QDoubleSpinBox* sp) { return spinChanged(sp); };
+
     const std::string newLayer = layerCombo_->currentData().toString().toStdString();
     const std::string newAttrs = userAttrsLineEdited_ && userAttrsEdit_
                                      ? userAttrsEdit_->text().toStdString()
@@ -994,86 +1035,96 @@ void EntityPropertiesDialog::onAcceptClicked() {
 
             if (auto* ws = std::get_if<irrigation::core::WaterSupplyEntity>(ent)) {
                 ws->name = nameEdit_->text().trimmed().toStdString();
-                ws->headM = fromPressDisp(doubleSpin1_->value());
-                ws->staticHeadM = fromPressDisp(doubleSpin2_->value());
-                ws->maxFlowLs = fromFlowDispLs(doubleSpin3_->value());
-                ws->orientationDeg = doubleSpin4_->value();
+                if (chg(doubleSpin1_)) ws->headM = fromPressDisp(doubleSpin1_->value());
+                if (chg(doubleSpin2_)) ws->staticHeadM = fromPressDisp(doubleSpin2_->value());
+                if (chg(doubleSpin3_)) ws->maxFlowLs = fromFlowDispLs(doubleSpin3_->value());
+                if (chg(doubleSpin4_)) ws->orientationDeg = doubleSpin4_->value();
             } else if (auto* pipe = std::get_if<irrigation::core::PipeEntity>(ent)) {
                 pipe->catalogPipeId = catalogCombo_->currentData().toString().toStdString();
                 pipe->computerSized = flagCheck1_->isChecked();
                 pipe->permanentJunctions = flagCheck2_->isChecked();
-                pipe->lineWidth = lineWidthSpin_->value();
+                if (chg(lineWidthSpin_)) pipe->lineWidth = lineWidthSpin_->value();
             } else if (auto* tape = std::get_if<irrigation::core::TapeEntity>(ent)) {
                 tape->catalogTapeId = catalogCombo_->currentData().toString().toStdString();
-                tape->inletPressureM = fromPressDisp(doubleSpin1_->value());
+                if (chg(doubleSpin1_)) tape->inletPressureM = fromPressDisp(doubleSpin1_->value());
                 tape->regulated = flagCheck1_->isChecked();
-                tape->submainMinPressureM = tape->regulated ? fromPressDisp(doubleSpin2_->value()) : 0.0;
+                if (!tape->regulated) {
+                    tape->submainMinPressureM = 0.0;
+                } else if (chg(doubleSpin2_)) {
+                    tape->submainMinPressureM = fromPressDisp(doubleSpin2_->value());
+                }
                 tape->useIterationMethod = flagCheck2_->isChecked();
             } else if (auto* cv = std::get_if<irrigation::core::ControlValveEntity>(ent)) {
                 cv->catalogValveId = catalogCombo_->currentData().toString().toStdString();
                 cv->zoneName = nameEdit_->text().trimmed().toStdString();
                 cv->downstreamPipeType = static_cast<irrigation::core::ZonePipeType>(
                     modeCombo_->currentData().toInt());
-                cv->orientationDeg = doubleSpin1_->value();
+                if (chg(doubleSpin1_)) cv->orientationDeg = doubleSpin1_->value();
             } else if (auto* out = std::get_if<irrigation::core::OutletEntity>(ent)) {
                 out->catalogOutletId = catalogCombo_->currentData().toString().toStdString();
                 out->linkedNozzleId = secondaryCatalogCombo_->currentData().toString().toStdString();
                 out->riserId = tertiaryCatalogCombo_->currentData().toString().toStdString();
-                out->targetPressureM = fromPressDisp(doubleSpin1_->value());
-                out->flowLh = fromFlowDispLh(doubleSpin2_->value());
-                out->arcDeg = doubleSpin3_->value();
-                out->orientationDeg = doubleSpin4_->value();
+                if (chg(doubleSpin1_)) out->targetPressureM = fromPressDisp(doubleSpin1_->value());
+                if (chg(doubleSpin2_)) out->flowLh = fromFlowDispLh(doubleSpin2_->value());
+                if (chg(doubleSpin3_)) out->arcDeg = doubleSpin3_->value();
+                if (chg(doubleSpin4_)) out->orientationDeg = doubleSpin4_->value();
             } else if (auto* pump = std::get_if<irrigation::core::PumpEntity>(ent)) {
                 pump->catalogPumpId = catalogCombo_->currentData().toString().toStdString();
-                pump->orientationDeg = doubleSpin1_->value();
+                if (chg(doubleSpin1_)) pump->orientationDeg = doubleSpin1_->value();
             } else if (auto* mh = std::get_if<irrigation::core::MiscHydraulicEntity>(ent)) {
                 mh->catalogItemId = catalogCombo_->currentData().toString().toStdString();
                 if (flagCheck1_->isChecked()) {
-                    mh->targetDownstreamPressureM = fromPressDisp(doubleSpin1_->value());
+                    if (chg(doubleSpin1_) || !mh->targetDownstreamPressureM.has_value()) {
+                        mh->targetDownstreamPressureM = fromPressDisp(doubleSpin1_->value());
+                    }
                 } else {
                     mh->targetDownstreamPressureM.reset();
                 }
-                mh->orientationDeg = doubleSpin2_->value();
+                if (chg(doubleSpin2_)) mh->orientationDeg = doubleSpin2_->value();
             } else if (auto* hj = std::get_if<irrigation::core::HydraulicJunctionEntity>(ent)) {
                 if (flagCheck1_->isChecked()) {
-                    hj->elevationM = fromDistDisp(doubleSpin1_->value());
+                    if (chg(doubleSpin1_) || !hj->elevationM.has_value()) {
+                        hj->elevationM = fromDistDisp(doubleSpin1_->value());
+                    }
                 } else {
                     hj->elevationM.reset();
                 }
                 hj->permanent = flagCheck2_->isChecked();
-                hj->orientationDeg = doubleSpin2_->value();
+                if (chg(doubleSpin2_)) hj->orientationDeg = doubleSpin2_->value();
             } else if (auto* area = std::get_if<irrigation::core::IrrigationAreaEntity>(ent)) {
                 area->name = nameEdit_->text().trimmed().toStdString();
-                area->maxIntensityMmh = fromPrecipDisp(doubleSpin1_->value());
+                if (chg(doubleSpin1_)) area->maxIntensityMmh = fromPrecipDisp(doubleSpin1_->value());
                 area->requirementMode = static_cast<irrigation::core::WaterRequirementMode>(
                     modeCombo_->currentData().toInt());
-                area->requiredWaterValue = doubleSpin2_->value();
+                if (chg(doubleSpin2_)) area->requiredWaterValue = doubleSpin2_->value();
                 area->setArcOrientationUsingArea = flagCheck1_->isChecked();
-                area->lineWidth = lineWidthSpin_->value();
+                if (chg(lineWidthSpin_)) area->lineWidth = lineWidthSpin_->value();
             } else if (auto* contour = std::get_if<irrigation::core::ContourEntity>(ent)) {
-                contour->heightM = fromDistDisp(doubleSpin1_->value());
+                if (chg(doubleSpin1_)) contour->heightM = fromDistDisp(doubleSpin1_->value());
             } else if (auto* spot = std::get_if<irrigation::core::SpotHeightEntity>(ent)) {
-                spot->position = {fromDistDisp(doubleSpin1_->value()), fromDistDisp(doubleSpin2_->value())};
-                spot->heightM = fromDistDisp(doubleSpin3_->value());
+                if (chg(doubleSpin1_)) spot->position.x = fromDistDisp(doubleSpin1_->value());
+                if (chg(doubleSpin2_)) spot->position.y = fromDistDisp(doubleSpin2_->value());
+                if (chg(doubleSpin3_)) spot->heightM = fromDistDisp(doubleSpin3_->value());
             } else if (auto* wire = std::get_if<irrigation::core::WireEntity>(ent)) {
                 wire->catalogWireId = catalogCombo_->currentData().toString().toStdString();
             } else if (auto* ctrl = std::get_if<irrigation::core::ControllerEntity>(ent)) {
                 ctrl->catalogControllerId = catalogCombo_->currentData().toString().toStdString();
                 ctrl->name = nameEdit_->text().trimmed().toStdString();
-                ctrl->orientationDeg = doubleSpin1_->value();
+                if (chg(doubleSpin1_)) ctrl->orientationDeg = doubleSpin1_->value();
             } else if (auto* light = std::get_if<irrigation::core::LightEntity>(ent)) {
                 light->catalogLightId = catalogCombo_->currentData().toString().toStdString();
-                light->orientationDeg = doubleSpin1_->value();
+                if (chg(doubleSpin1_)) light->orientationDeg = doubleSpin1_->value();
             } else if (auto* me = std::get_if<irrigation::core::MiscElectricalEntity>(ent)) {
                 me->catalogItemId = catalogCombo_->currentData().toString().toStdString();
-                me->orientationDeg = doubleSpin1_->value();
+                if (chg(doubleSpin1_)) me->orientationDeg = doubleSpin1_->value();
             } else if (auto* ej = std::get_if<irrigation::core::ElectricalJunctionEntity>(ent)) {
                 ej->permanent = flagCheck1_->isChecked();
             } else if (auto* raster = std::get_if<irrigation::core::RasterImageEntity>(ent)) {
-                raster->origin = {fromDistDisp(doubleSpin1_->value()), fromDistDisp(doubleSpin2_->value())};
-                raster->widthM = fromDistDisp(doubleSpin3_->value());
-                raster->heightM = fromDistDisp(doubleSpin4_->value());
-                raster->rotationDeg = doubleSpin5_->value();
+                if (chg(doubleSpin1_)) raster->origin.x = fromDistDisp(doubleSpin1_->value());
+                if (chg(doubleSpin2_)) raster->origin.y = fromDistDisp(doubleSpin2_->value());
+                if (chg(doubleSpin3_)) raster->widthM = fromDistDisp(doubleSpin3_->value());
+                if (chg(doubleSpin4_)) raster->heightM = fromDistDisp(doubleSpin4_->value());
+                if (chg(doubleSpin5_)) raster->rotationDeg = doubleSpin5_->value();
                 raster->flipHorizontal = flagCheck1_->isChecked();
                 raster->flipVertical = flagCheck2_->isChecked();
                 raster->showBorder = flagCheck3_->isChecked();
@@ -1082,23 +1133,30 @@ void EntityPropertiesDialog::onAcceptClicked() {
                 auto* prim = std::get_if<irrigation::core::GeometricPrimitiveEntity>(ent);
                 if (prim) {
                     prim->color = selectedColor_;
-                    prim->lineWidth = lineWidthSpin_->value();
+                    if (chg(lineWidthSpin_)) prim->lineWidth = lineWidthSpin_->value();
                     prim->zOrder = zOrderSpin_->value();
                     if (isText_) {
                         prim->text = textContentEdit_->text().toStdString();
-                        prim->textHeightM = fromDistDisp(textHeightSpin_->value());
-                        prim->rotationDeg = textRotationSpin_->value();
+                        if (chg(textHeightSpin_)) prim->textHeightM = fromDistDisp(textHeightSpin_->value());
+                        if (chg(textRotationSpin_)) prim->rotationDeg = textRotationSpin_->value();
                     }
                 }
             }
-            if (isRectangle_ && geometryEditor_) {
+            if (isRectangle_ && geometryEditor_ && !rectRotated_ &&
+                (chg(rectLowerLeftXSpin_) || chg(rectLowerLeftYSpin_) ||
+                 chg(rectWidthSpin_) || chg(rectHeightSpin_))) {
+                // Untouched components keep their exact stored value, not the rounded display.
                 irrigation::core::RectangleResizeParams params;
                 params.lowerLeft = irrigation::core::Point2D{
-                    fromDistDisp(rectLowerLeftXSpin_->value()),
-                    fromDistDisp(rectLowerLeftYSpin_->value())
+                    chg(rectLowerLeftXSpin_) ? fromDistDisp(rectLowerLeftXSpin_->value())
+                                             : rectOrigMin_.x,
+                    chg(rectLowerLeftYSpin_) ? fromDistDisp(rectLowerLeftYSpin_->value())
+                                             : rectOrigMin_.y
                 };
-                params.widthM = fromDistDisp(rectWidthSpin_->value());
-                params.heightM = fromDistDisp(rectHeightSpin_->value());
+                params.widthM = chg(rectWidthSpin_) ? fromDistDisp(rectWidthSpin_->value())
+                                                    : rectOrigWidthM_;
+                params.heightM = chg(rectHeightSpin_) ? fromDistDisp(rectHeightSpin_->value())
+                                                      : rectOrigHeightM_;
                 return geometryEditor_->resizeRectangle(proj, entityId_, params);
             }
             return irrigation::core::Status::success();

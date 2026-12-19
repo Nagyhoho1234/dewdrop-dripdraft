@@ -16,15 +16,20 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTimer>
 
+#include "cad_dialogs.hpp"
 #include "catalog_editor_window.hpp"
+#include "curve_fit_panel.hpp"
+#include "settings_sheet_dialog.hpp"
 #include "irrigation/contracts/catalog.hpp"
 #include "irrigation/contracts/catalog_store.hpp"
+#include "irrigation/contracts/project_service.hpp"
 #include "irrigation/contracts/types.hpp"
 #include "irrigation/contracts/units.hpp"
 #include "irrigation/ui/theme_contract.hpp"
@@ -68,6 +73,208 @@ class TestUiCatalog : public QObject {
 private slots:
     void initTestCase() {
         irrigation::ui::style::initStyleResources();
+    }
+
+    void pumpCurveCoefficientsAreInLitersPerSecond() {
+        // Hand-built exact parabola H = -0.5*Q^2 + 1.0*Q + 30 with Q in L/s
+        // (the unit the engine's computePumpHeadGainM evaluates in).
+        // Q = 0, 1, 2, 4 L/s  ->  H = 30, 30.5, 30, 26 m.
+        // The panel is entered in m3/h: 0, 3.6, 7.2, 14.4.
+        irrigation::ui::CurveFitPanel panel;
+        panel.setModel(irrigation::ui::CurveFitPanel::CurveFitModel::PumpHead);
+        panel.setDataPoints({{0.0, 30.0}, {3.6, 30.5}, {7.2, 30.0}, {14.4, 26.0}});
+        QVERIFY(panel.runFit());
+        const auto res = panel.lastResult();
+        QVERIFY(res.has_value());
+        QVERIFY2(std::abs(res->coeffA - (-0.5)) < 1e-6, qPrintable(QString::number(res->coeffA)));
+        QVERIFY2(std::abs(res->coeffB - 1.0) < 1e-6, qPrintable(QString::number(res->coeffB)));
+        QVERIFY2(std::abs(res->coeffC - 30.0) < 1e-6, qPrintable(QString::number(res->coeffC)));
+    }
+
+    void settingsSheetLayersKeepUnknownAlphaAndWidthPrecision() {
+        irrigation::ui::SettingsSheetState st;
+        irrigation::core::Layer a;
+        a.name = "WALLS";
+        a.color = {10, 20, 30, 128};
+        a.lineWidth = 0.25;
+        a.lineType = 1;
+        a.unknown.extraJson = "{\"futureField\":42}";
+        irrigation::core::Layer b;
+        b.name = "TREES";
+        b.color = {1, 2, 3, 255};
+        b.lineWidth = 0.35;
+        b.show = true;
+        st.layers = {a, b};
+
+        // 1. Nothing edited -> layers come back bit-identical (alpha, unknown, 0.25, 0.35).
+        {
+            irrigation::ui::SettingsSheetDialog dlg(st, irrigation::ui::SettingsTab::Layers);
+            QTimer::singleShot(20, &dlg, [&dlg]() {
+                dlg.findChild<QPushButton*>(QStringLiteral("settingsOkButton"))->click();
+            });
+            QCOMPARE(dlg.exec(), static_cast<int>(QDialog::Accepted));
+            const auto out = dlg.state();
+            QCOMPARE(out.layers.size(), std::size_t{2});
+            QVERIFY(out.layers[0] == a);
+            QVERIFY(out.layers[1] == b);
+            QCOMPARE(out.layerOriginalIndex, (std::vector<int>{0, 1}));
+        }
+        // 2. Remove the first layer, hide the second: only that field changes and the
+        //    original index (1) is reported so the caller can merge by identity.
+        {
+            irrigation::ui::SettingsSheetDialog dlg(st, irrigation::ui::SettingsTab::Layers);
+            auto* table = dlg.findChild<QTableWidget*>(QStringLiteral("settingsLayersTable"));
+            QVERIFY(table != nullptr);
+            table->removeRow(0);
+            table->item(0, 1)->setCheckState(Qt::Unchecked);
+            QTimer::singleShot(20, &dlg, [&dlg]() {
+                dlg.findChild<QPushButton*>(QStringLiteral("settingsOkButton"))->click();
+            });
+            QCOMPARE(dlg.exec(), static_cast<int>(QDialog::Accepted));
+            const auto out = dlg.state();
+            QCOMPARE(out.layers.size(), std::size_t{1});
+            auto expected = b;
+            expected.show = false;
+            QVERIFY(out.layers[0] == expected);
+            QCOMPARE(out.layerOriginalIndex, (std::vector<int>{1}));
+        }
+    }
+
+    void catalogAddSelectsNewItemEvenWhenFilterHidesIt() {
+        CatalogEditorWindow editor;
+        QVERIFY(editor.seedReferenceCatalog());
+        editor.setWarnBeforeDelete(false);
+        editor.show();
+        QApplication::processEvents();
+        selectSection(editor, CatalogEditorWindow::Section::Pipes);
+
+        const auto& pipes = editor.catalogSession().currentCatalog().pipes;
+        QVERIFY(pipes.size() >= 2);
+        const std::size_t before = pipes.size();
+        const std::string firstId = pipes[0].base.id;
+        const std::string firstDesc = pipes[0].base.description;
+        // Filter so that only the first pipe is visible, then Add.
+        auto* search = editor.findChild<QLineEdit*>(QStringLiteral("catalogSearchEdit"));
+        QVERIFY(search != nullptr);
+        search->setText(QString::fromStdString(firstId));
+        QApplication::processEvents();
+        triggerAction(editor, QStringLiteral("catalogActionAddItem"));
+
+        QCOMPARE(editor.catalogSession().currentCatalog().pipes.size(), before + 1);
+        auto* idEdit = editor.findChild<QLineEdit*>(QStringLiteral("inspectorIdEdit"));
+        QVERIFY(idEdit != nullptr);
+        const std::string newId = editor.catalogSession().currentCatalog().pipes.back().base.id;
+        QCOMPARE(idEdit->text(), QString::fromStdString(newId));
+        QVERIFY(newId != firstId);
+
+        // Editing + Apply must modify the NEW item, never the first one.
+        auto* descEdit = editor.findChild<QLineEdit*>(QStringLiteral("inspectorDescriptionEdit"));
+        QVERIFY(descEdit != nullptr);
+        descEdit->setText(QStringLiteral("edited new item"));
+        clickButton(editor, QStringLiteral("catalogApplyChangesButton"));
+        const auto& after = editor.catalogSession().currentCatalog().pipes;
+        QCOMPARE(after[0].base.description, firstDesc);
+        QCOMPARE(after.back().base.description, std::string("edited new item"));
+
+        // New Assembly flags the freshly created valve, not an existing one.
+        search->clear();
+        selectSection(editor, CatalogEditorWindow::Section::Valves);
+        const std::size_t vBefore = editor.catalogSession().currentCatalog().valves.size();
+        triggerAction(editor, QStringLiteral("catalogActionNewAssembly"));
+        const auto& valves = editor.catalogSession().currentCatalog().valves;
+        QCOMPARE(valves.size(), vBefore + 1);
+        QVERIFY(valves.back().base.isAssembly);
+        for (std::size_t i = 0; i < vBefore; ++i) {
+            QVERIFY(!valves[i].base.isAssembly);
+        }
+    }
+
+    void catalogInspectorEditsPromptBeforeBeingDropped() {
+        CatalogEditorWindow editor;
+        QVERIFY(editor.seedReferenceCatalog());
+        editor.show();
+        QApplication::processEvents();
+        selectSection(editor, CatalogEditorWindow::Section::Pipes);
+        auto* table = editor.findChild<QTableWidget*>(QStringLiteral("catalogItemTable"));
+        auto* descEdit = editor.findChild<QLineEdit*>(QStringLiteral("inspectorDescriptionEdit"));
+        QVERIFY(table && descEdit);
+        QVERIFY(table->rowCount() >= 2);
+        table->selectRow(0);
+        QApplication::processEvents();
+        const std::string origDesc = editor.catalogSession().currentCatalog().pipes[0].base.description;
+
+        auto answerPrompt = [](QMessageBox::StandardButton btn) {
+            QTimer::singleShot(30, qApp, [btn]() {
+                auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                if (box) {
+                    box->button(btn)->click();
+                }
+            });
+        };
+
+        // User edit (keystrokes) then select another row -> prompt; Cancel keeps row 0.
+        descEdit->clear();
+        QTest::keyClicks(descEdit, QStringLiteral("typed by user"));
+        answerPrompt(QMessageBox::Cancel);
+        table->selectRow(1);
+        QApplication::processEvents();
+        QCOMPARE(table->currentRow(), 0);
+        QCOMPARE(descEdit->text(), QStringLiteral("typed by user"));
+
+        // Apply from the prompt stores the edit on the ORIGINAL item.
+        answerPrompt(QMessageBox::Apply);
+        table->selectRow(1);
+        QApplication::processEvents();
+        QCOMPARE(editor.catalogSession().currentCatalog().pipes[0].base.description,
+                 std::string("typed by user"));
+        QCOMPARE(table->currentRow(), 1);
+
+        // Discard drops it silently afterwards.
+        QTest::keyClicks(descEdit, QStringLiteral("zzz"));
+        const std::string row1Desc = editor.catalogSession().currentCatalog().pipes[1].base.description;
+        answerPrompt(QMessageBox::Discard);
+        table->selectRow(0);
+        QApplication::processEvents();
+        QCOMPARE(editor.catalogSession().currentCatalog().pipes[1].base.description, row1Desc);
+        QVERIFY(origDesc != "typed by user");
+    }
+
+    void entityPropertiesOkKeepsRotatedRectangleAndExactOutletFlow() {
+        auto svc = irrigation::core::createProjectService();
+        QVERIFY(svc->newProject(irrigation::core::UnitPreset::Metric).ok());
+        irrigation::core::EntityId rectId = irrigation::core::kInvalidEntityId;
+        irrigation::core::EntityId outId = irrigation::core::kInvalidEntityId;
+        const std::vector<irrigation::core::Point2D> rotated = {
+            {5.0, 0.0}, {10.0, 5.0}, {5.0, 10.0}, {0.0, 5.0}};  // diamond: 45 deg rotated
+        QVERIFY(svc->applyMutation("Add", [&](irrigation::core::Project& p) {
+            irrigation::core::GeometricPrimitiveEntity rect;
+            rect.kind = irrigation::core::GeometricPrimitiveKind::Rectangle;
+            rect.closed = true;
+            rect.points = rotated;
+            rectId = p.addEntity(rect);
+            irrigation::core::OutletEntity out;
+            out.flowLh = 1.6;  // L/h: shown as 0.03 L/min with 2 decimals
+            out.targetPressureM = 12.3456;
+            outId = p.addEntity(out);
+            return irrigation::core::Status::success();
+        }).ok());
+
+        for (const auto id : {rectId, outId}) {
+            irrigation::ui::EntityPropertiesDialog dlg(svc.get(), id);
+            QTimer::singleShot(20, &dlg, [&dlg]() {
+                dlg.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            });
+            QCOMPARE(dlg.exec(), static_cast<int>(QDialog::Accepted));
+        }
+        const auto* rectBack = std::get_if<irrigation::core::GeometricPrimitiveEntity>(
+            svc->currentProject().findEntity(rectId));
+        QVERIFY(rectBack != nullptr);
+        QVERIFY(rectBack->points == rotated);
+        const auto* outBack =
+            std::get_if<irrigation::core::OutletEntity>(svc->currentProject().findEntity(outId));
+        QVERIFY(outBack != nullptr);
+        QCOMPARE(outBack->flowLh, 1.6);
+        QCOMPARE(outBack->targetPressureM, 12.3456);
     }
 
     void assemblyMemberEditorAddRemoveRecalcAndGuards() {
@@ -665,6 +872,7 @@ private slots:
         }).ok());
 
         CatalogEditorWindow editor(std::move(session));
+        editor.setWarnBeforeDelete(false);  // deletes below must not open a modal prompt
         editor.show();
         QApplication::processEvents();
 

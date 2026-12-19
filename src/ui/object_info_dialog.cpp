@@ -3,6 +3,7 @@
 
 #include "object_info_dialog.hpp"
 
+#include <cmath>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -18,6 +19,11 @@
 namespace irrigation::ui {
 
 namespace {
+
+// Pressure limits may be +/-infinity ("no limit"); never print "inf".
+QString fmtLimit(double v) {
+    return std::isfinite(v) ? QString::number(v, 'f', 3) : QStringLiteral("\u2014");
+}
 
 QString entityTypeName(irrigation::core::EntityType type) {
     using irrigation::core::EntityType;
@@ -321,8 +327,8 @@ void EntityObjectInfoDialog::rebuildText() {
                         lines << QStringLiteral("Nominal Flow:    %1 L/h").arg(o.nominalFlowLh, 0, 'f', 2);
                         lines << QStringLiteral("Drop From Valve: %1 m").arg(o.requiredDropFromValveM, 0, 'f', 3);
                         lines << QStringLiteral("Allowable Range: %1 .. %2 m")
-                                     .arg(o.minAllowablePressureM, 0, 'f', 3)
-                                     .arg(o.maxAllowablePressureM, 0, 'f', 3);
+                                     .arg(fmtLimit(o.minAllowablePressureM))
+                                     .arg(fmtLimit(o.maxAllowablePressureM));
                         break;
                     }
                 }

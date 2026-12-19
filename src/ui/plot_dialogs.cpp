@@ -8,6 +8,9 @@
 #include <cmath>
 #include <filesystem>
 
+#include <cstdint>
+
+#include <QColor>
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
@@ -321,6 +324,10 @@ void LabelSettingsDialog::appendRuleRow(const irrigation::core::LabelRule& rule)
     rulesTable_->setCellWidget(row, 1, enabledWrap);
 
     auto* tplItem = new QTableWidgetItem(QString::fromStdString(rule.templateText));
+    // The rule's colour travels with its row (not its index) so removing/adding rows
+    // cannot hand one rule's colour to another.
+    tplItem->setData(Qt::UserRole,
+                     QColor(rule.color.r, rule.color.g, rule.color.b, rule.color.a));
     rulesTable_->setItem(row, 2, tplItem);
 
     auto* layerItem = new QTableWidgetItem(QString::fromStdString(rule.layer));
@@ -332,6 +339,8 @@ void LabelSettingsDialog::appendRuleRow(const irrigation::core::LabelRule& rule)
     const double hDisplay = irrigation::core::convertLength(
         rule.textHeightM, LengthUnit::Meter, units_.distance);
     heightSpin->setValue(std::max(0.001, hDisplay));
+    heightSpin->setProperty("initialDisplayValue", heightSpin->value());
+    heightSpin->setProperty("initialHeightM", rule.textHeightM);
     rulesTable_->setCellWidget(row, 4, heightSpin);
 
     QWidget* bgWrap = nullptr;
@@ -363,8 +372,14 @@ std::vector<irrigation::core::LabelRule> LabelSettingsDialog::readRulesFromTable
             rule.layer = layerItem->text().toStdString();
         }
         if (auto* heightSpin = qobject_cast<QDoubleSpinBox*>(rulesTable_->cellWidget(r, 4))) {
-            rule.textHeightM = irrigation::core::convertLength(
-                heightSpin->value(), units_.distance, LengthUnit::Meter);
+            const QVariant init = heightSpin->property("initialDisplayValue");
+            if (init.isValid() && init.toDouble() == heightSpin->value()) {
+                // Untouched: keep the exact stored height (spin shows 3 decimals only).
+                rule.textHeightM = heightSpin->property("initialHeightM").toDouble();
+            } else {
+                rule.textHeightM = irrigation::core::convertLength(
+                    heightSpin->value(), units_.distance, LengthUnit::Meter);
+            }
         }
         if (auto* bgCheck = findCellCheckBox(rulesTable_, r, 5)) {
             rule.backgroundFill = bgCheck->isChecked();
@@ -372,9 +387,16 @@ std::vector<irrigation::core::LabelRule> LabelSettingsDialog::readRulesFromTable
         if (auto* brdCheck = findCellCheckBox(rulesTable_, r, 6)) {
             rule.border = brdCheck->isChecked();
         }
-        // Preserve existing color when rule index matches.
-        if (static_cast<std::size_t>(r) < settings_.rules.size()) {
-            rule.color = settings_.rules[static_cast<std::size_t>(r)].color;
+        if (const auto* tplItem = rulesTable_->item(r, 2)) {
+            const QVariant cv = tplItem->data(Qt::UserRole);
+            if (cv.canConvert<QColor>()) {
+                const QColor c = cv.value<QColor>();
+                if (c.isValid()) {
+                    rule.color = irrigation::core::ColorRgba{
+                        static_cast<std::uint8_t>(c.red()), static_cast<std::uint8_t>(c.green()),
+                        static_cast<std::uint8_t>(c.blue()), static_cast<std::uint8_t>(c.alpha())};
+                }
+            }
         }
         rules.push_back(std::move(rule));
     }

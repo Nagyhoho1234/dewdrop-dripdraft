@@ -1548,10 +1548,17 @@ void BomReportViewerDialog::onSaveAsClicked() {
         "CSV Files (*.csv);;"
         "TSV Files (*.tsv);;"
         "XML Files (*.xml)");
+    // Report titles can contain '/' (and other characters illegal in file names).
+    QString suggestedName = bomReportKindTitle(currentKind_);
+    for (const QChar bad : {QLatin1Char('/'), QLatin1Char('\\'), QLatin1Char(':'), QLatin1Char('*'),
+                            QLatin1Char('?'), QLatin1Char('"'), QLatin1Char('<'), QLatin1Char('>'),
+                            QLatin1Char('|')}) {
+        suggestedName.replace(bad, QLatin1Char('_'));
+    }
     const QString filePath = QFileDialog::getSaveFileName(
         this,
         tr("Save BOM Report As"),
-        bomReportKindTitle(currentKind_) + QStringLiteral(".htm"),
+        suggestedName + QStringLiteral(".htm"),
         filter);
     if (filePath.isEmpty()) {
         return;

@@ -76,6 +76,10 @@ private:
     DragMode dragMode_ = DragMode::None;
     bool dragMoved_ = false;
     QPointF dragStartPos_;
+    // Minimap transform frozen at press for PanInsideBox: the live transform includes the
+    // main view bounds, so it rescales while the view moves and the drag would drift.
+    Transform dragTransform_;
+    bool dragTransformValid_ = false;
     QPointF dragCurrentPos_;
     irrigation::core::Point2D panOffsetWorld_{0.0, 0.0};
 };

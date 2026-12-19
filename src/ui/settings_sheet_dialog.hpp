@@ -57,6 +57,10 @@ struct SettingsSheetState {
     irrigation::core::LabelSettings labelSettings =
         irrigation::core::LabelSettings::createDefaults();
     std::vector<irrigation::core::Layer> layers;
+    // Output only (filled by SettingsSheetDialog::state()): parallel to `layers`; for each
+    // layer, the index it had in the state the dialog was opened with, or -1 for a layer
+    // added in the dialog. Lets callers merge/rename by original identity.
+    std::vector<int> layerOriginalIndex;
 
     // UI-level preferences
     bool fullCrosshairs = false;
@@ -205,6 +209,9 @@ public:
     [[nodiscard]] QPushButton* saveAsDefaultsButton() const;
 
     static void loadSavedUiPreferences(SettingsSheetState& state);
+    // Persists the UI-level preferences to the same QSettings group that
+    // loadSavedUiPreferences() reads ("SettingsSheetUiDefaults").
+    static void saveUiPreferences(const SettingsSheetState& state);
     static bool isSystemScopedTab(SettingsTab tab) noexcept;
 
 private slots:
@@ -354,6 +361,7 @@ private:
 
     // 8. Layers tab
     QTableWidget* layersTable_ = nullptr;
+    std::vector<irrigation::core::Layer> originalLayers_;
     QPushButton* addLayerButton_ = nullptr;
     QPushButton* removeLayerButton_ = nullptr;
 

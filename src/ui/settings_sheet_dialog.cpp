@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
 #include <set>
 
@@ -31,6 +32,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStringList>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTabWidget>
@@ -43,6 +45,38 @@ namespace {
 constexpr const char* kSettingsOrg = "IrrigationApp";
 constexpr const char* kSettingsApp = "IrrigationApp";
 constexpr const char* kUiPrefsGroup = "SettingsSheetUiDefaults";
+
+constexpr int kLayerOrigIndexRole = Qt::UserRole + 1;
+
+// Line-width cell editor: 2 decimals so values such as 0.25 / 0.35 survive editing.
+class LineWidthDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem&,
+                          const QModelIndex&) const override {
+        auto* sb = new QDoubleSpinBox(parent);
+        sb->setDecimals(2);
+        sb->setRange(0.01, 100.0);
+        sb->setSingleStep(0.05);
+        return sb;
+    }
+    void setEditorData(QWidget* editor, const QModelIndex& index) const override {
+        if (auto* sb = qobject_cast<QDoubleSpinBox*>(editor)) {
+            sb->setValue(index.data(Qt::EditRole).toDouble());
+        }
+    }
+    void setModelData(QWidget* editor, QAbstractItemModel* model,
+                      const QModelIndex& index) const override {
+        if (auto* sb = qobject_cast<QDoubleSpinBox*>(editor)) {
+            sb->interpretText();
+            const double nv = sb->value();
+            // Don't touch untouched cells: opening+closing must not round 0.125 -> 0.13.
+            if (std::abs(nv - index.data(Qt::EditRole).toDouble()) >= 0.005) {
+                model->setData(index, nv, Qt::EditRole);
+            }
+        }
+    }
+};
 
 QString entityTypeDisplayName(irrigation::core::EntityType type) {
     using irrigation::core::EntityType;
@@ -634,6 +668,7 @@ QWidget* SettingsSheetDialog::buildUnitsTab() {
     importCadUnitCombo_->setObjectName(QStringLiteral("settingsImportCadUnitCombo"));
     importCadUnitCombo_->addItem(QStringLiteral("m"), static_cast<int>(LengthUnit::Meter));
     importCadUnitCombo_->addItem(QStringLiteral("mm"), static_cast<int>(LengthUnit::Millimeter));
+    importCadUnitCombo_->addItem(QStringLiteral("cm"), static_cast<int>(LengthUnit::Centimeter));
     importCadUnitCombo_->addItem(QStringLiteral("ft"), static_cast<int>(LengthUnit::Foot));
     importCadUnitCombo_->addItem(QStringLiteral("in"), static_cast<int>(LengthUnit::Inch));
 
@@ -1072,6 +1107,7 @@ QWidget* SettingsSheetDialog::buildLayersTab() {
     layersTable_->verticalHeader()->setVisible(false);
     layersTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     layersTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    layersTable_->setItemDelegateForColumn(5, new LineWidthDelegate(layersTable_));
     layout->addWidget(layersTable_, 1);
 
     auto* btnRow = new QHBoxLayout();
@@ -1622,12 +1658,23 @@ SettingsSheetState SettingsSheetDialog::readStateFromWidgets() const {
     out.workspace.userOriginEnabled = userOriginEnabledCheck_->isChecked();
     out.workspace.userOrigin = {userOriginXSpin_->value(), userOriginYSpin_->value()};
 
-    // 8. Layers
+    // 8. Layers: start from the ORIGINAL Layer object (keeps `unknown`, alpha, ...) and
+    // overwrite only the fields the table can edit.
     out.layers.clear();
+    out.layerOriginalIndex.clear();
     const int layerRows = layersTable_->rowCount();
     for (int r = 0; r < layerRows; ++r) {
         Layer layer;
+        int origIdx = -1;
         if (const auto* item = layersTable_->item(r, 0)) {
+            const QVariant ov = item->data(kLayerOrigIndexRole);
+            if (ov.isValid()) {
+                const int i = ov.toInt();
+                if (i >= 0 && i < static_cast<int>(originalLayers_.size())) {
+                    origIdx = i;
+                    layer = originalLayers_[static_cast<std::size_t>(i)];
+                }
+            }
             layer.name = item->text().trimmed().toStdString();
             layer.isBuiltIn = item->data(Qt::UserRole).toBool();
         }
@@ -1642,17 +1689,35 @@ SettingsSheetState SettingsSheetDialog::readStateFromWidgets() const {
         }
         if (const auto* item = layersTable_->item(r, 3)) {
             const QColor c(item->text());
-            if (c.isValid()) layer.color = toColorRgba(c);
+            if (c.isValid()) {
+                // Only the RGB part is editable; keep the stored alpha.
+                const auto nc = toColorRgba(c);
+                layer.color.r = nc.r;
+                layer.color.g = nc.g;
+                layer.color.b = nc.b;
+                if (origIdx < 0) layer.color.a = nc.a;
+            }
         }
         if (const auto* combo = qobject_cast<QComboBox*>(layersTable_->cellWidget(r, 4))) {
-            layer.lineType = std::max(1, combo->currentData().toInt());
+            // A line type unknown to the combo falls back to index 0 on load; keep the
+            // original value unless the user actually picked something else.
+            if (!(origIdx >= 0 && combo->currentIndex() == combo->property("initialIndex").toInt() &&
+                  combo->findData(layer.lineType) < 0)) {
+                layer.lineType = std::max(1, combo->currentData().toInt());
+            }
         } else if (const auto* item = layersTable_->item(r, 4)) {
             layer.lineType = std::max(1, item->text().toInt());
         }
         if (const auto* item = layersTable_->item(r, 5)) {
-            layer.lineWidth = std::max(0.1, item->text().toDouble());
+            const QVariant wv = item->data(Qt::EditRole);
+            bool ok = false;
+            const double w = wv.toDouble(&ok);
+            if (ok && std::isfinite(w) && w > 0.0) {
+                layer.lineWidth = w;
+            }
         }
         out.layers.push_back(std::move(layer));
+        out.layerOriginalIndex.push_back(origIdx);
     }
 
     // 9. Drawing
@@ -1785,17 +1850,20 @@ QComboBox* makeLineTypeCombo(int id, QWidget* parent) {
     for (int i = 0; i < names.size(); ++i) combo->addItem(names.at(i), i + 1);
     const int idx = combo->findData(id);
     combo->setCurrentIndex(idx >= 0 ? idx : 0);
+    combo->setProperty("initialIndex", combo->currentIndex());
     return combo;
 }
 }  // namespace
 
 void SettingsSheetDialog::populateLayersTable(const std::vector<irrigation::core::Layer>& layers) {
+    originalLayers_ = layers;
     layersTable_->setRowCount(static_cast<int>(layers.size()));
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const int r = static_cast<int>(i);
         const auto& l = layers[i];
         auto* nameItem = new QTableWidgetItem(QString::fromStdString(l.name));
         nameItem->setData(Qt::UserRole, l.isBuiltIn);
+        nameItem->setData(kLayerOrigIndexRole, r);
         if (l.isBuiltIn) {
             nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
             nameItem->setForeground(QColor(0, 80, 180));
@@ -1810,7 +1878,8 @@ void SettingsSheetDialog::populateLayersTable(const std::vector<irrigation::core
 
         auto* colorItem = new QTableWidgetItem(toQColor(l.color).name(QColor::HexRgb).toUpper());
         auto* ltItem = new QTableWidgetItem();
-        auto* lwItem = new QTableWidgetItem(QString::number(l.lineWidth, 'f', 1));
+        auto* lwItem = new QTableWidgetItem();
+        lwItem->setData(Qt::EditRole, l.lineWidth);
 
         layersTable_->setItem(r, 0, nameItem);
         layersTable_->setItem(r, 1, showItem);
@@ -1951,7 +2020,9 @@ void SettingsSheetDialog::onAddLayerRow() {
     layersTable_->setItem(r, 2, printItem);
     layersTable_->setItem(r, 3, new QTableWidgetItem(QStringLiteral("#000000")));
     layersTable_->setCellWidget(r, 4, makeLineTypeCombo(1, layersTable_));
-    layersTable_->setItem(r, 5, new QTableWidgetItem(QStringLiteral("1.0")));
+    auto* newLw = new QTableWidgetItem();
+    newLw->setData(Qt::EditRole, 1.0);
+    layersTable_->setItem(r, 5, newLw);
     layersTable_->setCurrentCell(r, 0);
 }
 
@@ -1980,15 +2051,7 @@ void SettingsSheetDialog::onMouseWheelConfigChanged() {
     }
 }
 
-void SettingsSheetDialog::onSaveAsDefaultsClicked() {
-    QString err;
-    if (!validateMouseBindings(err)) {
-        openTab(SettingsTab::Mouse);
-        QMessageBox::warning(this, tr("Invalid Mouse Bindings"), err);
-        return;
-    }
-
-    const SettingsSheetState cur = readStateFromWidgets();
+void SettingsSheetDialog::saveUiPreferences(const SettingsSheetState& cur) {
     QSettings s(QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
     s.beginGroup(QString::fromLatin1(kUiPrefsGroup));
     s.setValue(QStringLiteral("fullCrosshairs"), cur.fullCrosshairs);
@@ -2051,6 +2114,17 @@ void SettingsSheetDialog::onSaveAsDefaultsClicked() {
     s.setValue(QStringLiteral("hydraulicObjectInfo"), cur.hydraulicObjectInfo);
     s.endGroup();
     s.sync();
+}
+
+void SettingsSheetDialog::onSaveAsDefaultsClicked() {
+    QString err;
+    if (!validateMouseBindings(err)) {
+        openTab(SettingsTab::Mouse);
+        QMessageBox::warning(this, tr("Invalid Mouse Bindings"), err);
+        return;
+    }
+
+    saveUiPreferences(readStateFromWidgets());
 }
 
 void SettingsSheetDialog::onRestoreDefaultsClicked() {

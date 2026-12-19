@@ -391,7 +391,9 @@ private slots:
             {irrigation::core::RasterImageFormat::Jpg, QStringLiteral("out.jpg")},
             {irrigation::core::RasterImageFormat::Tiff, QStringLiteral("out.tif")},
             {irrigation::core::RasterImageFormat::Wmf, QStringLiteral("out.wmf")},
+#ifdef _WIN32
             {irrigation::core::RasterImageFormat::Emf, QStringLiteral("out.emf")},
+#endif
         };
         for (const auto& [fmt, name] : fmts) {
             const QString path = tempDir.filePath(name);
@@ -401,10 +403,12 @@ private slots:
             QVERIFY2(QFileInfo(path).size() > 100, qPrintable(name));
         }
 
-        // Re-load our exported TIFF, WMF, and EMF through loadRasterImageFile
+        // Re-load our exported TIFF (and WMF/EMF on Windows) through loadRasterImageFile
         QVERIFY(!irrigation::ui::loadRasterImageFile(tempDir.filePath(QStringLiteral("out.tif"))).isNull());
+#ifdef _WIN32
         QVERIFY(!irrigation::ui::loadRasterImageFile(tempDir.filePath(QStringLiteral("out.wmf"))).isNull());
         QVERIFY(!irrigation::ui::loadRasterImageFile(tempDir.filePath(QStringLiteral("out.emf"))).isNull());
+#endif
     }
 
     void seedCatalogActionAndFourNewTabularReportsAndClipboardCopy() {

@@ -1508,8 +1508,20 @@ public:
         proto.permanentJunctions = params.permanentJunctions;
         proto.lineWidth = params.pipeLineWidth;
 
-        for (std::size_t i = 0; i + 1 < points.size(); ++i) {
-            auto seg = placePipeSegment(project, points[i], points[i + 1], proto, pipeOpts);
+        // Pipe path: outlets plus leading (start -> first outlet) and trailing
+        // (last outlet -> clicked end) pieces when the outlets don't reach them (§8.2).
+        std::vector<Point2D> pipePath;
+        pipePath.reserve(points.size() + 2);
+        if (dist2D(params.start, points.front()) > kZeroLenTol) {
+            pipePath.push_back(params.start);
+        }
+        pipePath.insert(pipePath.end(), points.begin(), points.end());
+        if (dist2D(points.back(), params.end) > kZeroLenTol) {
+            pipePath.push_back(params.end);
+        }
+
+        for (std::size_t i = 0; i + 1 < pipePath.size(); ++i) {
+            auto seg = placePipeSegment(project, pipePath[i], pipePath[i + 1], proto, pipeOpts);
             if (!seg.ok()) {
                 return Result<SpraylineResult>::failure(seg.error, seg.message,
                                                         seg.diagnostics);
@@ -1535,6 +1547,18 @@ public:
             return Result<AutoheadResult>::failure(
                 ErrorCode::InvalidArgument,
                 "Autohead polygon must contain at least 3 vertices.");
+        }
+
+        for (const auto& pt : params.polygon) {
+            if (!isFinitePoint(pt) || std::abs(pt.x) > 1e9 || std::abs(pt.y) > 1e9) {
+                return Result<AutoheadResult>::failure(
+                    ErrorCode::InvalidArgument,
+                    "Autohead polygon vertices must be finite and within +/-1e9 m.");
+            }
+        }
+        if (!std::isfinite(params.minOverlapPct) || !std::isfinite(params.maxOverlapPct)) {
+            return Result<AutoheadResult>::failure(
+                ErrorCode::InvalidArgument, "Autohead spacing limits must be finite.");
         }
 
         // Clean ring (remove duplicate closing vertex and zero-length consecutive points).
@@ -1647,11 +1671,11 @@ public:
                 continue;
             }
             const int nLo = std::max(1, static_cast<int>(std::ceil(edgeLen / sMax - 1e-9)));
-            const int nHi = std::max(1, static_cast<int>(std::floor(edgeLen / sMin + 1e-9)));
+            const int nHiRaw = static_cast<int>(std::floor(edgeLen / sMin + 1e-9));
             int bestN = 1;
-            if (nLo <= nHi) {
+            if (nHiRaw >= 1 && nLo <= nHiRaw) {
                 double bestDiff = std::numeric_limits<double>::infinity();
-                for (int n = nLo; n <= nHi; ++n) {
+                for (int n = nLo; n <= nHiRaw; ++n) {
                     const double sp = edgeLen / static_cast<double>(n);
                     const double diff = std::abs(sp - sTarget);
                     if (diff < bestDiff) {
@@ -1660,12 +1684,19 @@ public:
                     }
                 }
             } else {
-                bestN = std::max(1, static_cast<int>(std::llround(edgeLen / sTarget)));
+                // Infeasible: pick the integer n whose spacing is closest to [sMin, sMax].
+                auto gap = [&](int n) {
+                    const double sp = edgeLen / static_cast<double>(n);
+                    return sp < sMin ? sMin - sp : (sp > sMax ? sp - sMax : 0.0);
+                };
+                const int nA = std::max(1, nHiRaw);
+                const int nB = nLo;
+                bestN = (gap(nA) <= gap(nB)) ? nA : nB;
                 result.warnings.push_back(
-                    "Edge " + std::to_string(i + 1) + " (length " + formatDouble(edgeLen) +
-                    " m) cannot be divided into equal intervals within [" +
-                    formatDouble(sMin) + ", " + formatDouble(sMax) + "] m; using " +
-                    std::to_string(bestN) + " intervals at " +
+                    "Cannot correctly space selected sprinkler along area edge " +
+                    std::to_string(i + 1) + " (length " + formatDouble(edgeLen) +
+                    " m; limits [" + formatDouble(sMin) + ", " + formatDouble(sMax) +
+                    "] m); using " + std::to_string(bestN) + " interval(s) at " +
                     formatDouble(edgeLen / static_cast<double>(bestN)) + " m.");
             }
 
@@ -1692,10 +1723,28 @@ public:
             maxY = std::max(maxY, pt.y);
         }
         const double minClearance = 0.5 * sMin;
+        const double gridCells = ((maxX - minX) / sTarget + 1.0) * ((maxY - minY) / sTarget + 1.0);
+        if (!(gridCells <= 4.0e6)) {
+            return Result<AutoheadResult>::failure(
+                ErrorCode::LimitExceeded,
+                "Autohead interior fill would exceed the grid capacity; reduce the area or "
+                "increase the head radius.");
+        }
+        auto edgeDistance = [&](const Point2D& pt) {
+            double d = std::numeric_limits<double>::infinity();
+            for (std::size_t i = 0; i < rn; ++i) {
+                d = std::min(d, projectOntoSegment(pt, ring[i], ring[(i + 1) % rn]).distance);
+            }
+            return d;
+        };
         for (double y = minY; y <= maxY + 1e-9; y += sTarget) {
             for (double x = minX; x <= maxX + 1e-9; x += sTarget) {
                 const Point2D pt{x, y};
                 if (!pointInOrOnPolygon(pt, ring)) {
+                    continue;
+                }
+                // Interior heads keep 0.5*sMin clearance from every edge (§8.1).
+                if (edgeDistance(pt) < minClearance - 1e-9) {
                     continue;
                 }
                 bool tooClose = false;
@@ -1830,6 +1879,7 @@ public:
                 continue;
             }
 
+            bool directSnapFailed = false;
             if (bestProj.distance <= params.snapToleranceM) {
                 bool snapped = false;
                 if (bestProj.strictlyInterior) {
@@ -1871,10 +1921,11 @@ public:
                 if (snapped) {
                     ++result.snappedDirectlyCount;
                     reclassifyPipeRoles(project);
-                } else {
-                    ++result.skippedOutOfRangeCount;
+                    continue;
                 }
-                continue;
+                // Pipe end is a non-junction node (or a full junction): cannot merge,
+                // so connect with a short stub pipe instead of skipping the outlet.
+                directSnapFailed = true;
             }
 
             if (bestProj.distance <= params.maxConnectingPipeLengthM) {
@@ -1897,7 +1948,10 @@ public:
 
                 PlacementOptions pipeOpts;
                 pipeOpts.snapBehavior = DefaultSnapBehavior::Connect;
-                pipeOpts.snapToleranceM = params.snapToleranceM;
+                // Stub endpoints sit within snap tolerance of each other; shrink the snap so
+                // they attach to their own nodes instead of collapsing into one.
+                pipeOpts.snapToleranceM =
+                    directSnapFailed ? std::min(params.snapToleranceM, 1e-6) : params.snapToleranceM;
                 pipeOpts.autoCreateWettedRadius = false;
                 pipeOpts.autoNumberName = false;
 

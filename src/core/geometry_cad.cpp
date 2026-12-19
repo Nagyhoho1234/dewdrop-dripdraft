@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "irrigation/contracts/geometry_cad.hpp"
+#include "irrigation/contracts/number_format.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -89,33 +90,20 @@ constexpr double kAngleTolDeg = 1e-6;
     return sv;
 }
 
+// Characters that separate the two numbers of a typed pair (X,Y / L,<angle).
+// ';' always works; ',' only when it is not the display decimal separator.
+[[nodiscard]] std::string_view pairSeparators() noexcept {
+    return displayNumberFormat().decimalSeparator == ',' ? std::string_view(";")
+                                                         : std::string_view(",;");
+}
+
 [[nodiscard]] bool parseStrictDouble(std::string_view raw, double& out) {
-    const std::string_view s = trim(raw);
-    if (s.empty()) {
+    // User-typed numbers: display decimal separator (or '.'), locale-independent.
+    const auto v = parseDisplayNumber(trim(raw));
+    if (!v.has_value()) {
         return false;
     }
-    // Reject hex floats and non-numeric prefixes.
-    if (s.size() >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
-        return false;
-    }
-    if (s.size() >= 3 && (s[0] == '+' || s[0] == '-') && s[1] == '0' &&
-        (s[2] == 'x' || s[2] == 'X')) {
-        return false;
-    }
-    // Locale-independent parse (strtod honours LC_NUMERIC). from_chars rejects a leading '+'.
-    std::string_view body = s;
-    if (body.front() == '+') {
-        body.remove_prefix(1);
-        if (body.empty() || body.front() == '-' || body.front() == '+') {
-            return false;
-        }
-    }
-    double val = 0.0;
-    const auto res = std::from_chars(body.data(), body.data() + body.size(), val);
-    if (res.ec != std::errc{} || res.ptr != body.data() + body.size() || !std::isfinite(val)) {
-        return false;
-    }
-    out = val;
+    out = *v;
     return true;
 }
 
@@ -752,10 +740,10 @@ DirectEntryResult parseDirectEntry(const std::string& input,
         return result;
     }
 
-    const std::size_t commaPos = s.find(',');
+    const std::size_t commaPos = s.find_first_of(pairSeparators());
     if (commaPos != std::string_view::npos) {
-        if (s.find(',', commaPos + 1) != std::string_view::npos) {
-            result.errorMessage = "Too many commas in direct entry input.";
+        if (s.find_first_of(pairSeparators(), commaPos + 1) != std::string_view::npos) {
+            result.errorMessage = "Too many separators in direct entry input.";
             return result;
         }
         const std::string_view lhs = trim(s.substr(0, commaPos));
@@ -827,9 +815,9 @@ std::optional<Point2D> parseCoordinatePair(const std::string& text,
     double xUser = 0.0;
     double yUser = 0.0;
 
-    const std::size_t sepPos = s.find_first_of(",;");
+    const std::size_t sepPos = s.find_first_of(pairSeparators());
     if (sepPos != std::string_view::npos) {
-        if (s.find_first_of(",;", sepPos + 1) != std::string_view::npos) {
+        if (s.find_first_of(pairSeparators(), sepPos + 1) != std::string_view::npos) {
             return std::nullopt;
         }
         if (!parseStrictDouble(s.substr(0, sepPos), xUser) ||

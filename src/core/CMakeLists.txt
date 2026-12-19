@@ -24,6 +24,7 @@ add_library(irrigation_core STATIC
     plotting.cpp
     cad_import_export.cpp
     project_maintenance.cpp
+    number_format.cpp
 )
 
 target_include_directories(irrigation_core

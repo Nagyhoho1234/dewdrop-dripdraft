@@ -11,6 +11,7 @@
 
 #include "irrigation/ui/theme_contract.hpp"
 #include "main_window.hpp"
+#include "number_locale.hpp"
 
 namespace {
 
@@ -62,6 +63,9 @@ int main(int argc, char* argv[]) {
     app.setOrganizationName(QStringLiteral("IrrigationApp"));
     app.setApplicationName(QStringLiteral("IrrigationApp"));
     app.setApplicationDisplayName(QStringLiteral("Dewdrop DripDraft"));
+
+    // User-facing numbers follow the OS decimal separator; machine I/O stays "C".
+    irrigation::ui::installSystemNumberFormat();
 
     constexpr auto kDefaultTheme = irrigation::ui::style::ThemeMode::Light;
     irrigation::ui::style::applyTheme(app, kDefaultTheme);

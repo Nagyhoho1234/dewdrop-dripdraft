@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "line_types.hpp"
+#include "number_locale.hpp"
 #include "layer_manager_dialog.hpp"
 
 #include <algorithm>
@@ -2278,7 +2279,7 @@ void LayerManagerDialog::refreshLayersTable() {
         auto* lineTypeItem = new QTableWidgetItem(QString::number(l.lineType));
         layersTable_->setItem(row, 5, lineTypeItem);
 
-        auto* widthItem = new QTableWidgetItem(QString::number(l.lineWidth, 'f', 2));
+        auto* widthItem = new QTableWidgetItem(formatNumber(l.lineWidth, 2));
         layersTable_->setItem(row, 6, widthItem);
     }
 
@@ -2316,10 +2317,10 @@ void LayerManagerDialog::refreshViewsList() {
         auto* item = new QListWidgetItem(
             tr("%1  (%2, %3) â€“ (%4, %5)%6")
                 .arg(name)
-                .arg(v.minCorner.x, 0, 'f', 1)
-                .arg(v.minCorner.y, 0, 'f', 1)
-                .arg(v.maxCorner.x, 0, 'f', 1)
-                .arg(v.maxCorner.y, 0, 'f', 1)
+                .arg(formatNumber(v.minCorner.x, 1))
+                .arg(formatNumber(v.minCorner.y, 1))
+                .arg(formatNumber(v.maxCorner.x, 1))
+                .arg(formatNumber(v.maxCorner.y, 1))
                 .arg(groupSuffix),
             viewsList_);
         item->setData(Qt::UserRole, name);
@@ -2508,8 +2509,9 @@ void LayerManagerDialog::onLayerItemChanged(int row, int col) {
         }
         updated.lineType = lt;
     } else if (col == 6) {
-        bool ok = false;
-        const double w = layersTable_->item(row, col)->text().toDouble(&ok);
+        const auto parsedW = parseNumber(layersTable_->item(row, col)->text());
+        const bool ok = parsedW.has_value();
+        const double w = parsedW.value_or(0.0);
         if (!ok || w <= 0.0) {
             refreshLayersTable();
             return;

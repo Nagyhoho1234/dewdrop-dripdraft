@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "curve_fit_panel.hpp"
+#include "number_locale.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -65,7 +66,7 @@ double evaluateCurveSi(const irrigation::core::CurveFitResult& result, double xS
 }
 
 QString formatCoeffValue(double v, int sigDigits = 6) {
-    return QString::number(v, 'g', sigDigits);
+    return numberLocale().toString(v, 'g', sigDigits);
 }
 
 QString formatTick(double v) {
@@ -74,12 +75,12 @@ QString formatTick(double v) {
         return QStringLiteral("0");
     }
     if (av >= 1000.0 || av < 0.01) {
-        return QString::number(v, 'g', 3);
+        return numberLocale().toString(v, 'g', 3);
     }
     if (av >= 10.0) {
-        return QString::number(v, 'f', 1);
+        return formatNumber(v, 1);
     }
-    return QString::number(v, 'f', 2);
+    return formatNumber(v, 2);
 }
 
 void computeNiceRange(double minVal, double maxVal, double& outMin, double& outMax) {
@@ -794,8 +795,8 @@ void CurveFitPanel::setDataPoints(const std::vector<DataPoint>& points) {
     updating_ = true;
     for (int i = 0; i < static_cast<int>(points.size()); ++i) {
         const auto& pt = points[static_cast<std::size_t>(i)];
-        dataTable_->item(i, 1)->setText(QString::number(pt.x, 'g', 12));
-        dataTable_->item(i, 2)->setText(QString::number(pt.y, 'g', 12));
+        dataTable_->item(i, 1)->setText(numberLocale().toString(pt.x, 'g', 12));
+        dataTable_->item(i, 2)->setText(numberLocale().toString(pt.y, 'g', 12));
     }
     updating_ = false;
 
@@ -813,10 +814,12 @@ std::vector<DataPoint> CurveFitPanel::dataPoints() const {
         if (xStr.isEmpty() && yStr.isEmpty()) {
             continue;
         }
-        bool xOk = false;
-        bool yOk = false;
-        const double xVal = xStr.toDouble(&xOk);
-        const double yVal = yStr.toDouble(&yOk);
+        const auto xParsed = parseNumber(xStr);
+        const auto yParsed = parseNumber(yStr);
+        const bool xOk = xParsed.has_value();
+        const bool yOk = yParsed.has_value();
+        const double xVal = xParsed.value_or(0.0);
+        const double yVal = yParsed.value_or(0.0);
         if (xOk && yOk) {
             if (xVal == 0.0 && yVal == 0.0) {
                 continue;
@@ -904,10 +907,12 @@ bool CurveFitPanel::readDisplayPoints(std::vector<std::pair<double, double>>& ou
             outError = tr("Row %1 is incomplete. Enter both values.").arg(r + 1);
             return false;
         }
-        bool xOk = false;
-        bool yOk = false;
-        const double xVal = xText.toDouble(&xOk);
-        const double yVal = yText.toDouble(&yOk);
+        const auto xParsed = parseNumber(xText);
+        const auto yParsed = parseNumber(yText);
+        const bool xOk = xParsed.has_value();
+        const bool yOk = yParsed.has_value();
+        const double xVal = xParsed.value_or(0.0);
+        const double yVal = yParsed.value_or(0.0);
         if (!xOk || !yOk) {
             outError = tr("Row %1 contains a non-numeric value.").arg(r + 1);
             return false;
@@ -1011,7 +1016,7 @@ void CurveFitPanel::showCalculatedResult(
     }
     const double rSqPct = std::clamp(result.rSquared * 100.0, 0.0, 100.0);
     rows.emplace_back(QStringLiteral("R\u00B2"),
-                      QStringLiteral("%1%").arg(QString::number(rSqPct, 'f', 2)));
+                      QStringLiteral("%1%").arg(formatNumber(rSqPct, 2)));
 
     calculatedTable_->setRowCount(static_cast<int>(rows.size()));
     for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
@@ -1022,7 +1027,7 @@ void CurveFitPanel::showCalculatedResult(
 
     QString statusMsg = tr("Fit computed (%1 pts, R\u00B2 = %2%).")
                             .arg(result.validPointCount)
-                            .arg(QString::number(rSqPct, 'f', 2));
+                            .arg(formatNumber(rSqPct, 2));
     if (result.usedConstantFallback) {
         statusMsg += tr(" [Constant fallback n=0]");
     } else if (result.lowRSquaredWarning) {

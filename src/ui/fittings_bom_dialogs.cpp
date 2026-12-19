@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "fittings_bom_dialogs.hpp"
+#include "number_locale.hpp"
 #include "path_utils.hpp"
 
 #include <algorithm>
@@ -1452,7 +1453,7 @@ void BomReportViewerDialog::rebuildReport() {
     grandTotalLabel_->setVisible(showTotal);
     if (showTotal) {
         grandTotalLabel_->setText(
-            tr("Grand Total: %1").arg(currentResult_->grandTotalCost, 0, 'f', 2));
+            tr("Grand Total: %1").arg(formatNumber(currentResult_->grandTotalCost, 2)));
     } else {
         grandTotalLabel_->clear();
     }

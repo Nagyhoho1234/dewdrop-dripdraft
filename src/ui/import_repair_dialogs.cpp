@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "import_repair_dialogs.hpp"
+#include "number_locale.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -885,12 +886,12 @@ void ScaleImageDialog::updatePreview() {
     const QString unitSym = QString::fromStdString(
         irrigation::core::lengthUnitSymbol(units_.distance));
     currentDistanceLabel_->setText(
-        QStringLiteral("%1 %2").arg(curDisplay, 0, 'f', 3).arg(unitSym));
+        QStringLiteral("%1 %2").arg(formatNumber(curDisplay, 3)).arg(unitSym));
 
     const double tgtM = targetDistanceM();
     const bool valid = (curM > 1e-9 && tgtM > 1e-9);
     if (valid) {
-        scaleFactorLabel_->setText(QStringLiteral("%1x").arg(tgtM / curM, 0, 'f', 4));
+        scaleFactorLabel_->setText(QStringLiteral("%1x").arg(formatNumber(tgtM / curM, 4)));
     } else {
         scaleFactorLabel_->setText(tr("Invalid (distance must be > 0)"));
     }
@@ -969,8 +970,8 @@ RepairSummaryDialog::RepairSummaryDialog(
             const double ly = irrigation::core::convertLength(
                 d.location->y, irrigation::core::LengthUnit::Meter, units.distance);
             locText = QStringLiteral("(%1, %2) %3")
-                          .arg(lx, 0, 'f', 2)
-                          .arg(ly, 0, 'f', 2)
+                          .arg(formatNumber(lx, 2))
+                          .arg(formatNumber(ly, 2))
                           .arg(unitSym);
         }
 

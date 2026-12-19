@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "curve_fit_dialog.hpp"
+#include "number_locale.hpp"
 
 #include <QAbstractItemView>
 #include <QComboBox>
@@ -27,8 +28,8 @@ using irrigation::core::DataPoint;
 
 constexpr int kDefaultInitialRows = 3;
 
-QString formatNumber(double value, int precision = 6) {
-    return QString::number(value, 'g', precision);
+QString formatSig(double value, int precision = 6) {
+    return numberLocale().toString(value, 'g', precision);
 }
 
 QString formatErrorMessage(const irrigation::core::Result<irrigation::core::CurveFitResult>& res,
@@ -303,10 +304,10 @@ void CurveFitDialog::clearResultDisplay() {
 
 void CurveFitDialog::showResult(const irrigation::core::CurveFitResult& result) {
     lastResult_ = result;
-    coeffAValueLabel_->setText(formatNumber(result.coeffA));
-    coeffBValueLabel_->setText(formatNumber(result.coeffB));
-    coeffCValueLabel_->setText(formatNumber(result.coeffC));
-    rSquaredValueLabel_->setText(QString::number(result.rSquared, 'f', 4));
+    coeffAValueLabel_->setText(formatSig(result.coeffA));
+    coeffBValueLabel_->setText(formatSig(result.coeffB));
+    coeffCValueLabel_->setText(formatSig(result.coeffC));
+    rSquaredValueLabel_->setText(formatNumber(result.rSquared, 4));
 
     fallbackBadgeLabel_->setVisible(result.usedConstantFallback);
 
@@ -315,7 +316,7 @@ void CurveFitDialog::showResult(const irrigation::core::CurveFitResult& result) 
         QString msg = QString::fromStdString(result.warningMessage);
         if (msg.isEmpty()) {
             msg = tr("Low R\u00B2 (%1): fit quality is below recommended threshold.")
-                      .arg(QString::number(result.rSquared, 'f', 4));
+                      .arg(formatNumber(result.rSquared, 4));
         }
         warningLabel_->setText(msg);
         warningLabel_->setVisible(true);
@@ -368,10 +369,12 @@ bool CurveFitDialog::readPointsFromTable(std::vector<DataPoint>& outPoints,
             return false;
         }
 
-        bool xOk = false;
-        bool yOk = false;
-        const double xVal = xText.toDouble(&xOk);
-        const double yVal = yText.toDouble(&yOk);
+        const auto xParsed = parseNumber(xText);
+        const auto yParsed = parseNumber(yText);
+        const bool xOk = xParsed.has_value();
+        const bool yOk = yParsed.has_value();
+        const double xVal = xParsed.value_or(0.0);
+        const double yVal = yParsed.value_or(0.0);
         if (!xOk || !yOk) {
             outError = tr("Row %1 contains a non-numeric value.").arg(r + 1);
             return false;
@@ -415,8 +418,8 @@ void CurveFitDialog::setDataPoints(const std::vector<DataPoint>& points) {
     pointsTable_->setRowCount(static_cast<int>(points.size()));
     for (int i = 0; i < static_cast<int>(points.size()); ++i) {
         const auto& pt = points[static_cast<std::size_t>(i)];
-        pointsTable_->setItem(i, 0, new QTableWidgetItem(QString::number(pt.x, 'g', 12)));
-        pointsTable_->setItem(i, 1, new QTableWidgetItem(QString::number(pt.y, 'g', 12)));
+        pointsTable_->setItem(i, 0, new QTableWidgetItem(numberLocale().toString(pt.x, 'g', 12)));
+        pointsTable_->setItem(i, 1, new QTableWidgetItem(numberLocale().toString(pt.y, 'g', 12)));
     }
     updatingTable_ = false;
     clearResultDisplay();

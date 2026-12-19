@@ -55,6 +55,23 @@ Requires C++20, CMake 3.24+, Qt 6 (`Core`, `Gui`, `Widgets`, `Svg`, `SvgWidgets`
 - [Porting (Linux / macOS)](docs/PORTING_LINUX_MACOS.md)
 - [Source Distribution & GPL-3.0 Notes](docs/SOURCE_DISTRIBUTION.md)
 
+## Citation
+
+Metadata for academic citation and Zenodo archiving is provided in [CITATION.cff](CITATION.cff) and [.zenodo.json](.zenodo.json).
+
+> **Zenodo archiving:** Enable the repository in [Zenodo → GitHub](https://zenodo.org/account/settings/github/) to mint a persistent DOI on future releases. Once minted, add your DOI badge here.
+
+```bibtex
+@software{feher2026dewdrop,
+  author  = {Fehér, Zsolt Zoltán},
+  title   = {Dewdrop DripDraft},
+  version = {1.0.0},
+  year    = {2026},
+  license = {GPL-3.0-or-later},
+  url     = {https://github.com/Nagyhoho1234/dewdrop-dripdraft}
+}
+```
+
 ## License
 
 Dewdrop DripDraft is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) for full license texts and third-party dependency notices.

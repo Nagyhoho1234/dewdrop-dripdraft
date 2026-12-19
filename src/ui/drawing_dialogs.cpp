@@ -405,6 +405,45 @@ double DimensionSettingsDialog::textHeight() const { return textHeightSpin_->val
 double DimensionSettingsDialog::charSpacePct() const { return charSpaceSpin_->value(); }
 double DimensionSettingsDialog::slantAngleDeg() const { return slantAngleSpin_->value(); }
 
+namespace {
+void selectComboText(QComboBox* combo, const QString& text) {
+    const int idx = combo->findText(text);
+    if (idx >= 0) {
+        combo->setCurrentIndex(idx);
+    }
+}
+}  // namespace
+
+void DimensionSettingsDialog::setLayer(const QString& layer) { selectComboText(layerCombo_, layer); }
+void DimensionSettingsDialog::setModeIndex(int index) {
+    (index == 1 ? modeCumulativeRadio_ : index == 2 ? modePartitionedRadio_ : modeSingleRadio_)
+        ->setChecked(true);
+}
+void DimensionSettingsDialog::setDirectionIndex(int index) {
+    QRadioButton* radio = dirAlignedRadio_;
+    switch (index) {
+        case 0: radio = dirHorizRadio_; break;
+        case 1: radio = dirVertRadio_; break;
+        case 3: radio = dirAngleRadio_; break;
+        default: break;
+    }
+    radio->setChecked(true);
+}
+void DimensionSettingsDialog::setAngleDeg(double deg) { dirAngleSpin_->setValue(deg); }
+void DimensionSettingsDialog::setExtensionOffset(double value) { extOffsetSpin_->setValue(value); }
+void DimensionSettingsDialog::setExtensionAbove(double value) { extAboveSpin_->setValue(value); }
+void DimensionSettingsDialog::setExtensionBelow(double value) { extBelowSpin_->setValue(value); }
+void DimensionSettingsDialog::setArrowType(const QString& type) { selectComboText(arrowTypeCombo_, type); }
+void DimensionSettingsDialog::setArrowSize(double value) { arrowSizeSpin_->setValue(value); }
+void DimensionSettingsDialog::setArrowAngleDeg(double deg) { arrowAngleSpin_->setValue(deg); }
+void DimensionSettingsDialog::setTextPrefix(const QString& text) { prefixEdit_->setText(text); }
+void DimensionSettingsDialog::setTextSuffix(const QString& text) { suffixEdit_->setText(text); }
+void DimensionSettingsDialog::setTextOverwrite(bool overwrite) { overwriteCheck_->setChecked(overwrite); }
+void DimensionSettingsDialog::setTextOverwriteValue(const QString& text) { overwriteEdit_->setText(text); }
+void DimensionSettingsDialog::setTextHeight(double value) { textHeightSpin_->setValue(value); }
+void DimensionSettingsDialog::setCharSpacePct(double pct) { charSpaceSpin_->setValue(pct); }
+void DimensionSettingsDialog::setSlantAngleDeg(double deg) { slantAngleSpin_->setValue(deg); }
+
 // ============================================================================
 // 5. LeaderDatumSettingsDialog
 // ============================================================================
@@ -465,6 +504,17 @@ double LeaderDatumSettingsDialog::shoulderLength() const { return shoulderSpin_-
 QString LeaderDatumSettingsDialog::arrowType() const { return arrowTypeCombo_->currentText(); }
 double LeaderDatumSettingsDialog::arrowSize() const { return arrowSizeSpin_->value(); }
 double LeaderDatumSettingsDialog::arrowAngleDeg() const { return arrowAngleSpin_->value(); }
+
+void LeaderDatumSettingsDialog::setDatumMode(DatumMode mode) {
+    (mode == DatumMode::X ? modeXRadio_ : mode == DatumMode::Y ? modeYRadio_ : modeXYRadio_)
+        ->setChecked(true);
+}
+void LeaderDatumSettingsDialog::setText(const QString& text) { textEdit_->setPlainText(text); }
+void LeaderDatumSettingsDialog::setOffset(double value) { offsetSpin_->setValue(value); }
+void LeaderDatumSettingsDialog::setShoulderLength(double value) { shoulderSpin_->setValue(value); }
+void LeaderDatumSettingsDialog::setArrowType(const QString& type) { selectComboText(arrowTypeCombo_, type); }
+void LeaderDatumSettingsDialog::setArrowSize(double value) { arrowSizeSpin_->setValue(value); }
+void LeaderDatumSettingsDialog::setArrowAngleDeg(double deg) { arrowAngleSpin_->setValue(deg); }
 
 // ============================================================================
 // 6. SymbolDialog

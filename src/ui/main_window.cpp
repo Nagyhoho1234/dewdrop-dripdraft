@@ -152,30 +152,62 @@ irrigation::core::Status mergeSettingsLayers(irrigation::core::Project& project,
             target.lineWidth = in.lineWidth;
         }
     };
-    auto renameTo = [&](std::string& name, const std::string& wanted) {
-        if (wanted == name || wanted.empty()) {
-            return;
-        }
-        if (!editor) {
-            warnings.push_back("Layer \"" + name + "\" could not be renamed.");
-        } else if (auto st = editor->renameUserLayer(project, name, wanted); st.ok()) {
-            name = wanted;
-        } else {
-            warnings.push_back(st.message);
-        }
-    };
     auto findLayer = [&project](const std::string& name) -> Layer* {
         for (auto& l : project.layers) {
             if (l.name == name) return &l;
         }
         return nullptr;
     };
+    // Renames every (current name -> wanted name) pair in two phases: each
+    // layer first moves to a unique temporary name, then to its target, so
+    // swaps (A <-> B) and chains (A -> B, B -> C) work. `names` is updated to
+    // the resulting layer names.
+    auto renameAll = [&](std::vector<std::string>& names,
+                         const std::vector<std::string>& wanted) {
+        std::vector<std::string> originalNames = names;
+        std::vector<bool> pending(names.size(), false);
+        int tempCounter = 0;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            if (wanted[i].empty() || wanted[i] == names[i]) {
+                continue;
+            }
+            if (!editor) {
+                warnings.push_back("Layer \"" + names[i] + "\" could not be renamed.");
+                continue;
+            }
+            std::string temp;
+            do {
+                temp = "~rename~" + std::to_string(++tempCounter);
+            } while (findLayer(temp) != nullptr);
+            if (auto st = editor->renameUserLayer(project, names[i], temp); st.ok()) {
+                names[i] = temp;
+                pending[i] = true;
+            } else {
+                warnings.push_back(st.message);
+            }
+        }
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            if (!pending[i]) {
+                continue;
+            }
+            if (auto st = editor->renameUserLayer(project, names[i], wanted[i]); st.ok()) {
+                names[i] = wanted[i];
+                continue;
+            } else {
+                warnings.push_back(st.message);
+            }
+            // Target refused (e.g. still in use): restore the original name.
+            if (editor->renameUserLayer(project, names[i], originalNames[i]).ok()) {
+                names[i] = originalNames[i];
+            }
+        }
+    };
 
     const std::vector<Layer> original = project.layers;
     if (originalIndex && originalIndex->size() == edited.size()) {
         std::vector<bool> kept(original.size(), false);
         std::vector<std::size_t> newRows;
-        // Pass 1: edits and renames of existing layers.
+        std::vector<std::size_t> keptRows;
         for (std::size_t i = 0; i < edited.size(); ++i) {
             const int idx = (*originalIndex)[i];
             if (idx < 0 || static_cast<std::size_t>(idx) >= original.size()) {
@@ -183,13 +215,10 @@ irrigation::core::Status mergeSettingsLayers(irrigation::core::Project& project,
                 continue;
             }
             kept[static_cast<std::size_t>(idx)] = true;
-            std::string name = original[static_cast<std::size_t>(idx)].name;
-            renameTo(name, edited[i].name);
-            if (Layer* target = findLayer(name)) {
-                mergeFields(*target, edited[i]);
-            }
+            keptRows.push_back(i);
         }
-        // Pass 2: removed layers, then new ones (frees names before reuse).
+        // Pass 1: removed layers first, so their names can be reused by a
+        // rename or a new layer in the same OK.
         for (std::size_t k = 0; k < original.size(); ++k) {
             if (kept[k]) {
                 continue;
@@ -200,6 +229,20 @@ irrigation::core::Status mergeSettingsLayers(irrigation::core::Project& project,
                 warnings.push_back(st.message);
             }
         }
+        // Pass 2: renames and field edits of existing layers.
+        std::vector<std::string> names;
+        std::vector<std::string> wanted;
+        for (const std::size_t i : keptRows) {
+            names.push_back(original[static_cast<std::size_t>((*originalIndex)[i])].name);
+            wanted.push_back(edited[i].name);
+        }
+        renameAll(names, wanted);
+        for (std::size_t r = 0; r < keptRows.size(); ++r) {
+            if (Layer* target = findLayer(names[r])) {
+                mergeFields(*target, edited[keptRows[r]]);
+            }
+        }
+        // Pass 3: new layers.
         for (const std::size_t i : newRows) {
             if (!editor) {
                 warnings.push_back("Layer \"" + edited[i].name + "\" could not be added.");
@@ -214,10 +257,15 @@ irrigation::core::Status mergeSettingsLayers(irrigation::core::Project& project,
         return irrigation::core::Status::success();
     }
     if (edited.size() == original.size()) {
+        std::vector<std::string> names;
+        std::vector<std::string> wanted;
         for (std::size_t i = 0; i < edited.size(); ++i) {
-            std::string name = original[i].name;
-            renameTo(name, edited[i].name);
-            if (Layer* target = findLayer(name)) {
+            names.push_back(original[i].name);
+            wanted.push_back(edited[i].name);
+        }
+        renameAll(names, wanted);
+        for (std::size_t i = 0; i < edited.size(); ++i) {
+            if (Layer* target = findLayer(names[i])) {
                 mergeFields(*target, edited[i]);
             }
         }
@@ -368,10 +416,28 @@ public:
     }
 
     [[nodiscard]] irrigation::core::ValidationReport validateCurrentProject() const override {
+        // A validator failure must not look like a clean project: report it.
+        auto failed = [](std::string message) {
+            irrigation::core::ValidationReport report;
+            irrigation::core::Diagnostic d;
+            d.severity = irrigation::core::DiagnosticSeverity::Error;
+            d.code = irrigation::core::ErrorCode::ValidationFailed;
+            d.ruleId = "validation.exception";
+            d.message = std::move(message);
+            report.diagnostics.push_back(std::move(d));
+            return report;
+        };
         try {
             return inner_->validateCurrentProject();
+        } catch (const std::bad_alloc&) {
+            return failed("Out of memory while validating the project; "
+                          "the validation results are incomplete.");
+        } catch (const std::exception& e) {
+            return failed("Unexpected error while validating the project: " +
+                          describeException(e) + " The validation results are incomplete.");
         } catch (...) {
-            return {};
+            return failed("Unexpected error while validating the project; "
+                          "the validation results are incomplete.");
         }
     }
 
@@ -2231,7 +2297,7 @@ void MainWindow::createMenus() {
             return;
         }
         const QString text = QInputDialog::getText(
-            this, tr("Move Vertex"), tr("New X%1Y (m):").arg(QString(listSeparator())), QLineEdit::Normal,
+            this, tr("Move Vertex"), tr("New X%2Y (%1):").arg(lengthUnitSymbolText(), QString(listSeparator())), QLineEdit::Normal,
             formatNumber(0.0, 1) + listSeparator() + formatNumber(0.0, 1), &ok);
         if (!ok) {
             return;
@@ -3760,6 +3826,7 @@ void MainWindow::resetSessionStateForNewProject() {
     adoptProjectUiSettings();
     invalidateHydraulicResults();
     lastPlotLayout_.reset();
+    declinedRasterPaths_.clear();
     // Modeless viewers hold data (BOM: a project copy) of the old project.
     if (bomReportViewerDialog_) {
         bomReportViewerDialog_->close();
@@ -5009,10 +5076,50 @@ void MainWindow::confirmUntrustedRasterPaths() {
     if (!planViewport_) {
         return;
     }
-    const QStringList paths = planViewport_->untrustedRasterPaths();
+    QStringList paths;
+    for (const QString& p : planViewport_->untrustedRasterPaths()) {
+        if (!declinedRasterPaths_.contains(p)) {
+            paths.push_back(p);
+        }
+    }
     if (paths.isEmpty()) {
         return;
     }
+    if (askToLoadExternalImages(paths)) {
+        planViewport_->approveRasterPaths(paths);
+    } else {
+        declinedRasterPaths_.append(paths);
+    }
+}
+
+bool MainWindow::requestRasterImageApproval(irrigation::core::EntityId imageId) {
+    if (!planViewport_) {
+        return false;
+    }
+    const auto* ent = service_->currentProject().findEntity(imageId);
+    const auto* raster = ent ? std::get_if<irrigation::core::RasterImageEntity>(ent) : nullptr;
+    if (!raster) {
+        return false;
+    }
+    const QString resolved = planViewport_->resolvedRasterPath(*raster);
+    if (resolved.isEmpty()) {
+        return false;
+    }
+    if (planViewport_->isRasterPathTrusted(resolved)) {
+        return true;
+    }
+    if (!askToLoadExternalImages({resolved})) {
+        if (!declinedRasterPaths_.contains(resolved)) {
+            declinedRasterPaths_.push_back(resolved);
+        }
+        return false;
+    }
+    declinedRasterPaths_.removeAll(resolved);
+    planViewport_->approveRasterPaths({resolved});
+    return true;
+}
+
+bool MainWindow::askToLoadExternalImages(const QStringList& paths) {
     QStringList shown;
     for (const QString& p : paths) {
         shown.push_back(QDir::toNativeSeparators(p));
@@ -5032,9 +5139,7 @@ void MainWindow::confirmUntrustedRasterPaths() {
             .arg(shown.join(QLatin1Char('\n'))),
         QMessageBox::Yes | QMessageBox::No,
         QMessageBox::No);
-    if (choice == QMessageBox::Yes) {
-        planViewport_->approveRasterPaths(paths);
-    }
+    return choice == QMessageBox::Yes;
 }
 
 void MainWindow::onNewTriggered() {
@@ -5126,6 +5231,9 @@ void MainWindow::onSaveAsTriggered() {
         return;
     }
     addRecentFile(filePath);
+    // Images that were visible stay approved across the folder change; ask
+    // about anything that only became external through the new location.
+    confirmUntrustedRasterPaths();
 }
 
 void MainWindow::invalidateHydraulicResults() {
@@ -5807,6 +5915,16 @@ void MainWindow::onEntityPropertiesRequested(irrigation::core::EntityId id) {
     EntityPropertiesDialog dlg(service_.get(), id, this);
     if (dlg.exec() == QDialog::Accepted && dlg.wasApplied()) {
         refreshSessionUi();
+    }
+    if (dlg.result() == QDialog::Accepted) {
+        // An image left unloaded (declined at open, outside the project
+        // folder) can be approved here: OK with "Show Image" checked asks.
+        if (const auto* ent = service_->currentProject().findEntity(id)) {
+            if (const auto* raster = std::get_if<irrigation::core::RasterImageEntity>(ent);
+                raster && raster->showImage) {
+                (void)requestRasterImageApproval(id);
+            }
+        }
     }
 }
 
@@ -7250,6 +7368,12 @@ void MainWindow::onOpenLayerManagerTriggered() {
         return;
     }
     LayerManagerDialog dlg(service_.get(), planViewport_->currentViewBounds(), this);
+    // "Save Current View" must store the live view (Restore View zooms while
+    // the dialog is open).
+    dlg.setCurrentViewBoundsProvider([this]() {
+        return planViewport_ ? planViewport_->currentViewBounds()
+                             : irrigation::core::BoundingBox2D{};
+    });
     connect(&dlg, &LayerManagerDialog::layersModified,
             this, &MainWindow::onProjectMutated);
     connect(&dlg, &LayerManagerDialog::savedViewApplied,
@@ -7979,14 +8103,46 @@ void MainWindow::onDimensionSettingsTriggered() {
         }
     }
     DimensionSettingsDialog dlg(layers.isEmpty() ? QStringList{QStringLiteral("DRAWING")} : layers, this);
+    PlanViewportWidget::DimensionStyle style;
+    if (planViewport_) {
+        style = planViewport_->dimensionStyle();
+    }
+    dlg.setLayer(style.layer);
+    dlg.setModeIndex(style.modeIndex);
+    dlg.setDirectionIndex(style.directionIndex);
+    dlg.setAngleDeg(style.angleDeg);
+    dlg.setExtensionOffset(style.extensionOffset);
+    dlg.setExtensionAbove(style.extensionAbove);
+    dlg.setExtensionBelow(style.extensionBelow);
+    dlg.setArrowType(style.arrowType);
+    dlg.setArrowSize(style.arrowSize);
+    dlg.setArrowAngleDeg(style.arrowAngleDeg);
+    dlg.setTextPrefix(style.textPrefix);
+    dlg.setTextSuffix(style.textSuffix);
+    dlg.setTextOverwrite(style.textOverwrite);
+    dlg.setTextOverwriteValue(style.textOverwriteValue);
+    dlg.setTextHeight(style.textHeight);
+    dlg.setCharSpacePct(style.charSpacePct);
+    dlg.setSlantAngleDeg(style.slantAngleDeg);
     if (dlg.exec() == QDialog::Accepted) {
         if (planViewport_) {
-            PlanViewportWidget::DimensionStyle style = planViewport_->dimensionStyle();
             style.layer = dlg.layer();
+            style.modeIndex = dlg.modeIndex();
+            style.directionIndex = dlg.directionIndex();
+            style.angleDeg = dlg.angleDeg();
+            style.extensionOffset = dlg.extensionOffset();
+            style.extensionAbove = dlg.extensionAbove();
+            style.extensionBelow = dlg.extensionBelow();
+            style.arrowType = dlg.arrowType();
+            style.arrowSize = dlg.arrowSize();
+            style.arrowAngleDeg = dlg.arrowAngleDeg();
             style.textPrefix = dlg.textPrefix();
             style.textSuffix = dlg.textSuffix();
             style.textOverwrite = dlg.textOverwrite();
             style.textOverwriteValue = dlg.textOverwriteValue();
+            style.textHeight = dlg.textHeight();
+            style.charSpacePct = dlg.charSpacePct();
+            style.slantAngleDeg = dlg.slantAngleDeg();
             planViewport_->setDimensionStyle(style);
         }
         statusBar()->showMessage(tr("Dimension settings updated."), kDefaultStatusMessageMs);
@@ -7994,22 +8150,37 @@ void MainWindow::onDimensionSettingsTriggered() {
 }
 
 void MainWindow::onLeaderDatumSettingsTriggered() {
+    using ViewDatumMode = PlanViewportWidget::LeaderDatumStyle::DatumMode;
+    using DlgDatumMode = LeaderDatumSettingsDialog::DatumMode;
     LeaderDatumSettingsDialog dlg(this);
+    PlanViewportWidget::LeaderDatumStyle style;
+    if (planViewport_) {
+        style = planViewport_->leaderDatumStyle();
+    }
+    switch (style.datumMode) {
+        case ViewDatumMode::X: dlg.setDatumMode(DlgDatumMode::X); break;
+        case ViewDatumMode::Y: dlg.setDatumMode(DlgDatumMode::Y); break;
+        case ViewDatumMode::XY: dlg.setDatumMode(DlgDatumMode::XY); break;
+    }
+    dlg.setText(style.leaderText);
+    dlg.setOffset(style.offset);
+    dlg.setShoulderLength(style.shoulderLength);
+    dlg.setArrowType(style.arrowType);
+    dlg.setArrowSize(style.arrowSize);
+    dlg.setArrowAngleDeg(style.arrowAngleDeg);
     if (dlg.exec() == QDialog::Accepted) {
         if (planViewport_) {
-            PlanViewportWidget::LeaderDatumStyle style = planViewport_->leaderDatumStyle();
             switch (dlg.datumMode()) {
-                case LeaderDatumSettingsDialog::DatumMode::X:
-                    style.datumMode = PlanViewportWidget::LeaderDatumStyle::DatumMode::X;
-                    break;
-                case LeaderDatumSettingsDialog::DatumMode::Y:
-                    style.datumMode = PlanViewportWidget::LeaderDatumStyle::DatumMode::Y;
-                    break;
-                case LeaderDatumSettingsDialog::DatumMode::XY:
-                    style.datumMode = PlanViewportWidget::LeaderDatumStyle::DatumMode::XY;
-                    break;
+                case DlgDatumMode::X: style.datumMode = ViewDatumMode::X; break;
+                case DlgDatumMode::Y: style.datumMode = ViewDatumMode::Y; break;
+                case DlgDatumMode::XY: style.datumMode = ViewDatumMode::XY; break;
             }
             style.leaderText = dlg.text().trimmed();
+            style.offset = dlg.offset();
+            style.shoulderLength = dlg.shoulderLength();
+            style.arrowType = dlg.arrowType();
+            style.arrowSize = dlg.arrowSize();
+            style.arrowAngleDeg = dlg.arrowAngleDeg();
             planViewport_->setLeaderDatumStyle(style);
         }
         statusBar()->showMessage(tr("Leader / Datum settings updated."), kDefaultStatusMessageMs);

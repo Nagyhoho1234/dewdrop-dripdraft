@@ -26,6 +26,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -252,9 +253,105 @@ private slots:
         emit vp->cursorWorldChanged(1.5, 2.25, 3.5, 45.0);
         auto* coords = window.findChild<QLabel*>(QStringLiteral("statusCoordsLabel"));
         QVERIFY(coords != nullptr);
-        QVERIFY2(coords->text().contains(QLatin1Char(',')), qPrintable(coords->text()));
-        QVERIFY2(!coords->text().contains(QLatin1Char('.')), qPrintable(coords->text()));
-        QVERIFY2(coords->text().contains(QStringLiteral("1,5")), qPrintable(coords->text()));
+        // Spec format "x,y = <X><unit> , <Y><unit>" (2 decimals by default);
+        // the separator between the numbers is ';' with decimal commas.
+        QCOMPARE(coords->text(), QStringLiteral("x,y = 1,50m ; 2,25m"));
+    }
+
+    void hungarianLocaleDimensionPairsStatusAndSavedViews() {
+        HungarianNumberGuard guard;
+        irrigation::ui::MainWindow window;
+        auto* vp = window.planViewport();
+        vp->setRunningSnaps({});
+        auto lastDimension = [&](const std::string& subtype) {
+            std::string text;
+            irrigation::core::EntityId best = 0;
+            for (const auto& [id, ent] : window.projectService().currentProject().entities) {
+                if (const auto* g = std::get_if<irrigation::core::GeometricPrimitiveEntity>(&ent)) {
+                    if (g->kind == irrigation::core::GeometricPrimitiveKind::Dimension &&
+                        g->styleName == subtype && id > best) {
+                        best = id;
+                        text = g->text;
+                    }
+                }
+            }
+            return QString::fromUtf8(text);
+        };
+
+        // Ordinate dimension text (stored): pair separated by ';'.
+        vp->setActiveTool(irrigation::ui::PlanTool::DimensionOrdinate);
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("0;0")));
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("1,5;2")));
+        QCOMPARE(lastDimension("ordinate"), QStringLiteral("(1,50 m; 2,00 m)"));
+
+        // XY datum text.
+        irrigation::ui::PlanViewportWidget::LeaderDatumStyle datum;
+        datum.datumMode = irrigation::ui::PlanViewportWidget::LeaderDatumStyle::DatumMode::XY;
+        vp->setLeaderDatumStyle(datum);
+        vp->setActiveTool(irrigation::ui::PlanTool::DimensionDatum);
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("3;4")));
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(vp, &enter);
+        QCOMPARE(lastDimension("datum"), QStringLiteral("(3,00 m; 4,00 m)"));
+
+        // F9 status message.
+        vp->setActiveTool(irrigation::ui::PlanTool::Select);
+        QSignalSpy status(vp, &irrigation::ui::PlanViewportWidget::statusMessage);
+        QKeyEvent f9(QEvent::KeyPress, Qt::Key_F9, Qt::NoModifier);
+        QApplication::sendEvent(vp, &f9);
+        QVERIFY(!status.isEmpty());
+        const QString msg = status.last().at(0).toString();
+        QVERIFY2(msg.contains(QRegularExpression(QStringLiteral("\\(-?\\d+,\\d\\d; -?\\d+,\\d\\d\\)"))),
+                 qPrintable(msg));
+
+        // Layer Manager saved-view list.
+        QVERIFY(const_cast<irrigation::core::IProjectService&>(window.projectService())
+                    .applyMutation("Add view", [](irrigation::core::Project& p) {
+                        irrigation::core::SavedView v;
+                        v.name = "V1";
+                        v.minCorner = {1.5, -2.0};
+                        v.maxCorner = {30.0, 40.5};
+                        p.savedViews.push_back(v);
+                        return irrigation::core::Status::success();
+                    })
+                    .ok());
+        irrigation::core::BoundingBox2D none;
+        irrigation::ui::LayerManagerDialog dlg(
+            const_cast<irrigation::core::IProjectService*>(&window.projectService()), none);
+        auto* list = dlg.findChild<QListWidget*>(QStringLiteral("savedViewsList"));
+        QVERIFY(list != nullptr);
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->item(0)->text(), QStringLiteral("V1  (1,5; -2,0) - (30,0; 40,5)"));
+    }
+
+    void moveVertexPromptUsesProjectUnit() {
+        irrigation::ui::MainWindow window;
+        QVERIFY(window.newProjectAction(irrigation::core::UnitPreset::US));
+        auto* vp = window.planViewport();
+        const auto rectId = vp->commitRectangle2Point({0.0, 0.0}, {4.0, 3.0});
+        QVERIFY(rectId != irrigation::core::kInvalidEntityId);
+        vp->selectEntities({rectId});
+        QString vertexLabel;
+        QTimer responder;
+        auto* act = window.findChild<QAction*>(QStringLiteral("actionModifyMovePoint"));
+        QVERIFY(act != nullptr);
+        // Accept the vertex-index prompt, record and cancel the X;Y prompt.
+        QObject::connect(&responder, &QTimer::timeout, &window, [&]() {
+            auto* dlg = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (!dlg) return;
+            if (dlg->inputMode() == QInputDialog::TextInput) {
+                vertexLabel = dlg->labelText();
+                dlg->reject();
+            } else {
+                dlg->accept();
+            }
+        });
+        responder.start(20);
+        act->trigger();
+        responder.stop();
+        QVERIFY(!vertexLabel.isEmpty());
+        QVERIFY2(vertexLabel.contains(QStringLiteral("(ft)")), qPrintable(vertexLabel));
+        QVERIFY2(!vertexLabel.contains(QStringLiteral("(m)")), qPrintable(vertexLabel));
     }
 
     void rasterImportTiffPcxWmfAndExportAllSixFormats() {

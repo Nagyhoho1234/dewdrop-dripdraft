@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "plan_viewport_widget.hpp"
+#include "path_utils.hpp"
 #include "raster_codec.hpp"
 
 #include <algorithm>
@@ -40,6 +41,7 @@
 #include "irrigation/contracts/entities.hpp"
 #include "irrigation/contracts/layers.hpp"
 #include "irrigation/contracts/project.hpp"
+#include "irrigation/contracts/units.hpp"
 
 namespace irrigation::ui {
 
@@ -529,25 +531,227 @@ QString PlanViewportWidget::projectFilePath() const {
     return projectFilePath_;
 }
 
-QString PlanViewportWidget::resolveRasterImagePath(
+QString PlanViewportWidget::resolvedRasterPath(
     const irrigation::core::RasterImageEntity& raster) const {
-    const QString raw = QString::fromStdString(raster.filePath).trimmed();
+    // Core stores raster paths as UTF-8.
+    const QString raw = QString::fromUtf8(raster.filePath).trimmed();
     if (raw.isEmpty()) {
         return {};
     }
-    const QFileInfo fi(raw);
-    if (raster.relativePath || fi.isRelative()) {
+    // Pure string manipulation only: never probe the file system here.
+    const QString native = QDir::fromNativeSeparators(raw);
+    const bool relative = raster.relativePath || QDir::isRelativePath(native);
+    if (relative && !isUncOrDevicePath(native)) {
         if (!projectFilePath_.isEmpty()) {
             const QString baseDir = QFileInfo(projectFilePath_).absolutePath();
-            return QDir::cleanPath(QDir(baseDir).absoluteFilePath(raw));
+            return QDir::cleanPath(baseDir + QLatin1Char('/') + native);
         }
-        return QDir::cleanPath(fi.absoluteFilePath());
+        return QDir::cleanPath(QDir::currentPath() + QLatin1Char('/') + native);
     }
-    return QDir::cleanPath(fi.absoluteFilePath());
+    return QDir::cleanPath(native);
+}
+
+bool PlanViewportWidget::isRasterPathTrusted(const QString& resolvedPath) const {
+    if (resolvedPath.isEmpty()) {
+        return false;
+    }
+    const QString normalized = normalizedAbsolutePath(resolvedPath);
+    for (const QString& approved : approvedRasterPaths_) {
+#if defined(_WIN32)
+        if (approved.compare(normalized, Qt::CaseInsensitive) == 0) return true;
+#else
+        if (approved == normalized) return true;
+#endif
+    }
+    if (projectFilePath_.isEmpty()) {
+        return false;
+    }
+    const QString projectDir = QFileInfo(projectFilePath_).absolutePath();
+    // A project opened from a share is trusted for files next to it (the user
+    // already connected to that host by opening the project); anything else on
+    // a UNC path, or outside the project folder, needs explicit approval.
+    return isPathInsideDirectory(normalized, projectDir);
+}
+
+QStringList PlanViewportWidget::untrustedRasterPaths() const {
+    QStringList out;
+    if (!projectService_) {
+        return out;
+    }
+    for (const auto& [uid, ent] : projectService_->currentProject().entities) {
+        Q_UNUSED(uid);
+        const auto* raster = std::get_if<irrigation::core::RasterImageEntity>(&ent);
+        if (!raster || !raster->showImage) {
+            continue;
+        }
+        const QString resolved = resolvedRasterPath(*raster);
+        if (!resolved.isEmpty() && !isRasterPathTrusted(resolved) && !out.contains(resolved)) {
+            out.push_back(resolved);
+        }
+    }
+    return out;
+}
+
+void PlanViewportWidget::approveRasterPaths(const QStringList& resolvedPaths) {
+    bool changed = false;
+    for (const QString& p : resolvedPaths) {
+        const QString normalized = normalizedAbsolutePath(p);
+        if (!normalized.isEmpty() && !approvedRasterPaths_.contains(normalized)) {
+            approvedRasterPaths_.push_back(normalized);
+            changed = true;
+        }
+    }
+    if (changed) {
+        update();
+    }
+}
+
+void PlanViewportWidget::resetForNewProject() {
+    draftPoints_.clear();
+    selectedIds_.clear();
+    viewHistory_.clear();
+    isBoxSelecting_ = false;
+    boxSelectPending_ = false;
+    isPanning_ = false;
+    escPressedOnce_ = false;
+    disambigHighlightId_ = irrigation::core::kInvalidEntityId;
+    oneShotSnap_.reset();
+    placeSnapOverride_ = false;
+    lastSnap_ = irrigation::core::SnapResult{};
+    basePoint_ = {0.0, 0.0};
+    currentAngleDeg_ = 0.0;
+    lastEmittedElevationM_.reset();
+    lastElevSamplePt_ = {std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::quiet_NaN()};
+    clearLayoutError();
+
+    // Hydraulic overlays belong to the previous project's results.
+    zeroFlowPipeIds_.clear();
+    zeroFlowPipeSet_.clear();
+    connectivityMarks_.clear();
+    pressureLimitMarkers_.clear();
+
+    // Placement prototypes may reference catalog ids / node ids of the
+    // previous project.
+    wsPrototype_ = {};
+    pipePrototype_ = {};
+    tapePrototype_ = {};
+    cvPrototype_ = {};
+    outletPrototype_ = {};
+    pumpPrototype_ = {};
+    miscHydraulicPrototype_ = {};
+    controllerPrototype_ = {};
+    lightPrototype_ = {};
+    miscElectricalPrototype_ = {};
+    electricalJunctionPrototype_ = irrigation::core::ElectricalJunctionEntity{{}, {}, true};
+    spraylineTemplate_ = {};
+    pendingWireCatalogId_ = {};
+    contourPrototype_ = {};
+    contourSimplificationToleranceM_ = 0.0;
+    spotHeightPrototype_ = {};
+    irrigationAreaPrototype_ = {};
+    dimensionStyle_.layer.clear();
+
+    approvedRasterPaths_.clear();
+    rasterCache_.clear();
+
+    if (activeTool_ != PlanTool::Select) {
+        activeTool_ = PlanTool::Select;
+        setCursor(Qt::ArrowCursor);
+        emit toolChanged(activeTool_);
+    }
+    emit selectionChanged(selectedIds_);
+    update();
+}
+
+irrigation::core::BoundingBox2D PlanViewportWidget::entityWorldBounds(
+    const irrigation::core::Project& project,
+    const irrigation::core::EntityVariant& entity) {
+    irrigation::core::BoundingBox2D box;
+    auto expandNode = [&](irrigation::core::EntityId nodeId) {
+        if (const auto p = nodeWorldPosition(project, nodeId)) {
+            box.expand(*p);
+        }
+    };
+    if (const auto* pipe = std::get_if<irrigation::core::PipeEntity>(&entity)) {
+        expandNode(pipe->startNodeId);
+        expandNode(pipe->endNodeId);
+        return box;
+    }
+    if (const auto* wire = std::get_if<irrigation::core::WireEntity>(&entity)) {
+        expandNode(wire->startNodeId);
+        expandNode(wire->endNodeId);
+        return box;
+    }
+    return irrigation::core::computeEntityBounds(entity);
+}
+
+irrigation::core::BoundingBox2D PlanViewportWidget::selectionWorldBounds() const {
+    irrigation::core::BoundingBox2D bounds;
+    if (!projectService_) {
+        return bounds;
+    }
+    const auto& project = projectService_->currentProject();
+    for (const auto id : selectedIds_) {
+        if (const auto* ent = project.findEntity(id)) {
+            bounds.expand(entityWorldBounds(project, *ent));
+        }
+    }
+    return bounds;
+}
+
+void PlanViewportWidget::setDimensionStyle(const DimensionStyle& style) {
+    dimensionStyle_ = style;
+}
+
+const PlanViewportWidget::DimensionStyle& PlanViewportWidget::dimensionStyle() const {
+    return dimensionStyle_;
+}
+
+void PlanViewportWidget::setLeaderDatumStyle(const LeaderDatumStyle& style) {
+    leaderDatumStyle_ = style;
+}
+
+const PlanViewportWidget::LeaderDatumStyle& PlanViewportWidget::leaderDatumStyle() const {
+    return leaderDatumStyle_;
+}
+
+QString PlanViewportWidget::formatDimensionLength(double meters) const {
+    irrigation::core::LengthUnit unit = irrigation::core::LengthUnit::Meter;
+    if (projectService_) {
+        unit = projectService_->currentProject().units.distance;
+    }
+    const double value = irrigation::core::convertLength(
+        meters, irrigation::core::LengthUnit::Meter, unit);
+    return QStringLiteral("%1 %2")
+        .arg(value, 0, 'f', 2)
+        .arg(QString::fromUtf8(irrigation::core::lengthUnitSymbol(unit)));
+}
+
+QString PlanViewportWidget::decorateDimensionLabel(const QString& measured) const {
+    const QString body = (dimensionStyle_.textOverwrite &&
+                          !dimensionStyle_.textOverwriteValue.isEmpty())
+                             ? dimensionStyle_.textOverwriteValue
+                             : measured;
+    return dimensionStyle_.textPrefix + body + dimensionStyle_.textSuffix;
+}
+
+std::string PlanViewportWidget::dimensionLayer(const std::string& fallback) const {
+    const std::string wanted = dimensionStyle_.layer.trimmed().toStdString();
+    if (wanted.empty() || !projectService_) {
+        return fallback;
+    }
+    for (const auto& layer : projectService_->currentProject().layers) {
+        if (layer.name == wanted) {
+            return wanted;
+        }
+    }
+    return fallback;
 }
 
 QImage PlanViewportWidget::loadCachedRasterImage(const QString& resolvedPath) const {
-    if (resolvedPath.isEmpty()) {
+    if (resolvedPath.isEmpty() || !isRasterPathTrusted(resolvedPath)) {
+        // Never probe untrusted locations (UNC shares leak credentials).
         return {};
     }
     const QFileInfo fi(resolvedPath);
@@ -1067,16 +1271,49 @@ irrigation::core::EntityId PlanViewportWidget::placeTape(
     const auto st = projectService_->applyMutation(
         "Place Tape",
         [&](irrigation::core::Project& proj) -> irrigation::core::Status {
+            using irrigation::core::ErrorCode;
+            using irrigation::core::Status;
             irrigation::core::TapeEntity copy = tape;
+            // Always allocate a fresh uid: a stale prototype uid would make
+            // addEntity() silently overwrite an existing entity.
+            copy.base.uid = irrigation::core::kInvalidEntityId;
+            copy.hydraulicResult.reset();
+            if (copy.vertices.size() < 2) {
+                return Status::failure(ErrorCode::InvalidArgument,
+                                       "Tape requires at least 2 vertices.");
+            }
+            for (const auto& v : copy.vertices) {
+                if (!isFinitePoint(v)) {
+                    return Status::failure(ErrorCode::InvalidArgument,
+                                           "Tape vertices must be finite coordinates.");
+                }
+            }
+            if (copy.startNodeId != irrigation::core::kInvalidEntityId) {
+                const auto* node = proj.findEntity(copy.startNodeId);
+                if (!node || !nodeWorldPosition(proj, copy.startNodeId).has_value()) {
+                    // Node from another project / deleted: place unconnected.
+                    copy.startNodeId = irrigation::core::kInvalidEntityId;
+                }
+            }
+            if (!copy.catalogTapeId.empty()) {
+                const bool known = std::any_of(
+                    proj.catalog.tapes.begin(), proj.catalog.tapes.end(),
+                    [&](const auto& t) { return t.base.id == copy.catalogTapeId; });
+                if (!known) {
+                    return Status::failure(
+                        ErrorCode::NotFound,
+                        "Tape catalog item not found in this project: " + copy.catalogTapeId);
+                }
+            }
             if (copy.base.layer.empty()) {
                 copy.base.layer = irrigation::core::defaultLayerForEntityType(
                     irrigation::core::EntityType::Tape);
             }
             createdId = proj.addEntity(copy);
-            return irrigation::core::Status::success();
+            return Status::success();
         });
     if (!st.ok()) {
-        lastLayoutError_ = QString::fromStdString(st.message);
+        setLayoutError(st.error, QString::fromStdString(st.message));
         return irrigation::core::kInvalidEntityId;
     }
     clearLayoutError();
@@ -1449,13 +1686,7 @@ void PlanViewportWidget::zoomSelected() {
     if (!projectService_ || selectedIds_.empty()) {
         return;
     }
-    const auto& project = projectService_->currentProject();
-    irrigation::core::BoundingBox2D bounds;
-    for (const auto id : selectedIds_) {
-        if (const auto* ent = project.findEntity(id)) {
-            bounds.expand(irrigation::core::computeEntityBounds(*ent));
-        }
-    }
+    irrigation::core::BoundingBox2D bounds = selectionWorldBounds();
     if (!bounds.valid) {
         return;
     }
@@ -2243,7 +2474,7 @@ void PlanViewportWidget::commitHatchOrFillSeed(
             continue;
         }
         if (viewBounds.valid) {
-            const auto eb = irrigation::core::computeEntityBounds(ent);
+            const auto eb = entityWorldBounds(proj, ent);
             if (!eb.valid || eb.max.x < viewBounds.min.x || eb.min.x > viewBounds.max.x ||
                 eb.max.y < viewBounds.min.y || eb.min.y > viewBounds.max.y) {
                 continue;
@@ -2371,8 +2602,12 @@ void PlanViewportWidget::commitDimensionLeaderDraft() {
         update();
         return;
     }
+    const QString leaderText = leaderDatumStyle_.leaderText.isEmpty()
+                                   ? pendingText_
+                                   : leaderDatumStyle_.leaderText;
     auto dim = irrigation::core::makeDimensionEntity(
-        draftPoints_, "leader", pendingText_.toStdString(), 0.0, activeDrawingLayer());
+        draftPoints_, "leader", leaderText.toStdString(), 0.0,
+        dimensionLayer(activeDrawingLayer()));
     basePoint_ = draftPoints_.back();
     draftPoints_.clear();
     commitGeometricEntity(std::move(dim), tr("Draw Leader"));
@@ -2385,9 +2620,19 @@ void PlanViewportWidget::commitDimensionDatumDraft() {
     }
     auto pts = draftPoints_;
     const auto tip = pts.front();
-    const QString label = QStringLiteral("(%1, %2)")
-                              .arg(tip.x, 0, 'f', 2)
-                              .arg(tip.y, 0, 'f', 2);
+    QString label;
+    switch (leaderDatumStyle_.datumMode) {
+        case LeaderDatumStyle::DatumMode::X:
+            label = QStringLiteral("X %1").arg(formatDimensionLength(tip.x));
+            break;
+        case LeaderDatumStyle::DatumMode::Y:
+            label = QStringLiteral("Y %1").arg(formatDimensionLength(tip.y));
+            break;
+        case LeaderDatumStyle::DatumMode::XY:
+            label = QStringLiteral("(%1, %2)")
+                        .arg(formatDimensionLength(tip.x), formatDimensionLength(tip.y));
+            break;
+    }
     if (pts.size() >= 2) {
         const auto& prev = pts[pts.size() - 2];
         const auto& last = pts.back();
@@ -2397,7 +2642,8 @@ void PlanViewportWidget::commitDimensionDatumDraft() {
     basePoint_ = pts.back();
     draftPoints_.clear();
     auto ent = irrigation::core::makeDimensionEntity(
-        std::move(pts), "datum", label.toStdString(), 0.0, activeDrawingLayer());
+        std::move(pts), "datum", label.toStdString(), 0.0,
+        dimensionLayer(activeDrawingLayer()));
     commitGeometricEntity(std::move(ent), tr("Place Datum"));
 }
 
@@ -2589,6 +2835,8 @@ void PlanViewportWidget::handleToolClick(const irrigation::core::Point2D& worldP
                 draftPoints_.push_back(worldPt);
                 basePoint_ = worldPt;
                 emit statusMessage(tr("Click end point or enter distance / polar coords."));
+            } else if (distance2D(draftPoints_[0], worldPt) < 1e-9) {
+                emit statusMessage(tr("End point equals start point; click a different end point."));
             } else {
                 auto ent = irrigation::core::makeSingleLine(draftPoints_[0], worldPt, layer);
                 basePoint_ = worldPt;
@@ -3247,9 +3495,9 @@ void PlanViewportWidget::handleToolClick(const irrigation::core::Point2D& worldP
                     const double uy = (p1.y - p0.y) / len;
                     offset = -uy * (p2.x - p0.x) + ux * (p2.y - p0.y);
                 }
-                const QString label = QString::number(len, 'f', 2);
+                const QString label = decorateDimensionLabel(formatDimensionLength(len));
                 auto ent = irrigation::core::makeDimensionEntity(
-                    {p0, p1, p2}, "linear", label.toStdString(), offset, layer);
+                    {p0, p1, p2}, "linear", label.toStdString(), offset, dimensionLayer(layer));
                 draftPoints_.clear();
                 commitGeometricEntity(std::move(ent), tr("Draw Linear Dimension"));
             }
@@ -3269,10 +3517,11 @@ void PlanViewportWidget::handleToolClick(const irrigation::core::Point2D& worldP
                 if (diff > 180.0) {
                     diff = 360.0 - diff;
                 }
-                const QString label = QStringLiteral("%1\u00B0").arg(diff, 0, 'f', 1);
+                const QString label =
+                    decorateDimensionLabel(QStringLiteral("%1\u00B0").arg(diff, 0, 'f', 1));
                 auto ent = irrigation::core::makeDimensionEntity(
                     {draftPoints_[0], draftPoints_[1], draftPoints_[2]},
-                    "angular", label.toStdString(), 0.0, layer);
+                    "angular", label.toStdString(), 0.0, dimensionLayer(layer));
                 draftPoints_.clear();
                 commitGeometricEntity(std::move(ent), tr("Draw Angular Dimension"));
             }
@@ -3285,9 +3534,11 @@ void PlanViewportWidget::handleToolClick(const irrigation::core::Point2D& worldP
                 emit statusMessage(tr("Click dimension label position."));
             } else {
                 const double r = distance2D(draftPoints_[0], worldPt);
-                const QString label = QStringLiteral("R %1").arg(r, 0, 'f', 2);
+                const QString label = decorateDimensionLabel(
+                    QStringLiteral("R %1").arg(formatDimensionLength(r)));
                 auto ent = irrigation::core::makeDimensionEntity(
-                    {draftPoints_[0], worldPt}, "radial", label.toStdString(), 0.0, layer);
+                    {draftPoints_[0], worldPt}, "radial", label.toStdString(), 0.0,
+                    dimensionLayer(layer));
                 draftPoints_.clear();
                 commitGeometricEntity(std::move(ent), tr("Draw Radial Dimension"));
             }
@@ -3300,9 +3551,11 @@ void PlanViewportWidget::handleToolClick(const irrigation::core::Point2D& worldP
                 emit statusMessage(tr("Click opposite point on circle/arc."));
             } else {
                 const double d = distance2D(draftPoints_[0], worldPt);
-                const QString label = QStringLiteral("\u00D8 %1").arg(d, 0, 'f', 2);
+                const QString label = decorateDimensionLabel(
+                    QStringLiteral("\u00D8 %1").arg(formatDimensionLength(d)));
                 auto ent = irrigation::core::makeDimensionEntity(
-                    {draftPoints_[0], worldPt}, "diameter", label.toStdString(), 0.0, layer);
+                    {draftPoints_[0], worldPt}, "diameter", label.toStdString(), 0.0,
+                    dimensionLayer(layer));
                 draftPoints_.clear();
                 commitGeometricEntity(std::move(ent), tr("Draw Diameter Dimension"));
             }
@@ -3316,11 +3569,12 @@ void PlanViewportWidget::handleToolClick(const irrigation::core::Point2D& worldP
             } else {
                 const double dx = worldPt.x - draftPoints_[0].x;
                 const double dy = worldPt.y - draftPoints_[0].y;
-                const QString label = QStringLiteral("(%1, %2)")
-                                          .arg(dx, 0, 'f', 2)
-                                          .arg(dy, 0, 'f', 2);
+                const QString label = decorateDimensionLabel(
+                    QStringLiteral("(%1, %2)")
+                        .arg(formatDimensionLength(dx), formatDimensionLength(dy)));
                 auto ent = irrigation::core::makeDimensionEntity(
-                    {draftPoints_[0], worldPt}, "ordinate", label.toStdString(), 0.0, layer);
+                    {draftPoints_[0], worldPt}, "ordinate", label.toStdString(), 0.0,
+                    dimensionLayer(layer));
                 draftPoints_.clear();
                 commitGeometricEntity(std::move(ent), tr("Draw Ordinate Dimension"));
             }
@@ -3938,6 +4192,15 @@ void PlanViewportWidget::mouseDoubleClickEvent(QMouseEvent* event) {
             return;
         }
     }
+    if (event->button() == Qt::LeftButton && activeTool_ != PlanTool::Select &&
+        activeTool_ != PlanTool::Pan && activeTool_ != PlanTool::DynamicPan) {
+        // The first click of the double-click was already handled by
+        // mousePressEvent; QWidget's default would re-dispatch this event as a
+        // second press and place a duplicate Point/Outlet/Text or commit a
+        // zero-length line.
+        event->accept();
+        return;
+    }
     QWidget::mouseDoubleClickEvent(event);
 }
 
@@ -3972,6 +4235,15 @@ void PlanViewportWidget::keyPressEvent(QKeyEvent* event) {
     } else if (event->key() == Qt::Key_Alt && !event->isAutoRepeat()) {
         altSuspendSnaps_ = true;
         update();
+    } else if (event->key() == Qt::Key_Escape &&
+               (boxSelectPending_ || isBoxSelecting_)) {
+        boxSelectPending_ = false;
+        isBoxSelecting_ = false;
+        escPressedOnce_ = false;
+        emit statusMessage(tr("Box selection cancelled."));
+        update();
+        event->accept();
+        return;
     } else if (event->key() == Qt::Key_Escape) {
         const bool isDoubleEsc = escPressedOnce_ && lastEscTimer_.isValid() &&
                                  lastEscTimer_.elapsed() < 500;
@@ -4234,12 +4506,32 @@ void PlanViewportWidget::drawGrid(QPainter& painter, const ViewportPalette& pal)
     }
 
     const auto bounds = currentViewBounds();
+    if (!bounds.valid || !std::isfinite(bounds.width()) || !std::isfinite(bounds.height())) {
+        return;
+    }
+    // Large viewports would need too many dots: step up to a coarser grid
+    // level (a 1/2/5 x 10^n multiple of the base spacing) instead of hiding
+    // the grid altogether.
+    constexpr double kMaxGridPoints = 8000.0;
+    auto pointCount = [&](double sx, double sy) {
+        return (std::ceil(bounds.width() / sx) + 2.0) * (std::ceil(bounds.height() / sy) + 2.0);
+    };
+    for (int guard = 0; guard < 64 && pointCount(spacingX, spacingY) > kMaxGridPoints; ++guard) {
+        const double factor = niceGridStep(
+            std::sqrt(pointCount(spacingX, spacingY) / kMaxGridPoints) * 1.0001);
+        spacingX *= std::max(2.0, factor);
+        spacingY *= std::max(2.0, factor);
+    }
+    if (pointCount(spacingX, spacingY) > kMaxGridPoints) {
+        return;
+    }
+
     const double startX = origin.x + std::floor((bounds.min.x - origin.x) / spacingX) * spacingX;
     const double startY = origin.y + std::floor((bounds.min.y - origin.y) / spacingY) * spacingY;
 
     const int countX = static_cast<int>(std::ceil((bounds.max.x - startX) / spacingX)) + 1;
     const int countY = static_cast<int>(std::ceil((bounds.max.y - startY) / spacingY)) + 1;
-    if (countX <= 0 || countY <= 0 || static_cast<long long>(countX) * countY > 8000) {
+    if (countX <= 0 || countY <= 0) {
         return;
     }
 
@@ -4910,9 +5202,14 @@ void PlanViewportWidget::drawNonGeometricEntity(
             return;
         }
 
+        // Core rotates the image rectangle about its origin (lower-left
+        // corner); the centre is therefore the rotated half-diagonal.
+        const double rotRad = raster->rotationDeg * kPi / 180.0;
+        const double halfW = raster->widthM * 0.5;
+        const double halfH = raster->heightM * 0.5;
         const irrigation::core::Point2D centerWorld{
-            raster->origin.x + raster->widthM * 0.5,
-            raster->origin.y + raster->heightM * 0.5};
+            raster->origin.x + halfW * std::cos(rotRad) - halfH * std::sin(rotRad),
+            raster->origin.y + halfW * std::sin(rotRad) + halfH * std::cos(rotRad)};
         const QPointF centerScreen = target.toScreen(centerWorld);
         const double wPx = raster->widthM * target.pixelsPerMeter;
         const double hPx = raster->heightM * target.pixelsPerMeter;
@@ -4927,8 +5224,9 @@ void PlanViewportWidget::drawNonGeometricEntity(
 
         bool imageMissing = false;
         if (raster->showImage) {
-            const QString resolvedPath = resolveRasterImagePath(*raster);
-            const QImage img = loadCachedRasterImage(resolvedPath);
+            const QString resolvedPath = resolvedRasterPath(*raster);
+            const bool trusted = isRasterPathTrusted(resolvedPath);
+            const QImage img = trusted ? loadCachedRasterImage(resolvedPath) : QImage();
             if (!img.isNull()) {
                 painter.save();
                 if (raster->flipHorizontal || raster->flipVertical) {
@@ -4946,10 +5244,15 @@ void PlanViewportWidget::drawNonGeometricEntity(
                 painter.drawLine(localRect.topRight(), localRect.bottomLeft());
                 if (wPx >= 48.0 && hPx >= 24.0) {
                     const QString rawName =
-                        QFileInfo(QString::fromStdString(raster->filePath)).fileName();
-                    const QString label = rawName.isEmpty()
-                                              ? QStringLiteral("Missing Image")
-                                              : QStringLiteral("Missing: %1").arg(rawName);
+                        QFileInfo(QString::fromUtf8(raster->filePath)).fileName();
+                    QString label;
+                    if (rawName.isEmpty()) {
+                        label = QStringLiteral("Missing Image");
+                    } else if (!trusted) {
+                        label = QStringLiteral("Not loaded (outside project folder): %1").arg(rawName);
+                    } else {
+                        label = QStringLiteral("Missing: %1").arg(rawName);
+                    }
                     painter.setPen(target.mapColor(pal.textMuted));
                     painter.drawText(localRect.adjusted(4.0, 4.0, -4.0, -4.0),
                                      Qt::AlignCenter | Qt::TextWordWrap,

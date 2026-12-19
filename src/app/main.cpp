@@ -1,13 +1,64 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 IrrigationApp Contributors
 
+#include <exception>
+#include <new>
+
 #include <QApplication>
+#include <QMessageBox>
+#include <QPointer>
+#include <QString>
 
 #include "irrigation/ui/theme_contract.hpp"
 #include "main_window.hpp"
 
+namespace {
+
+// Last line of defence: Qt is not exception safe, so a C++ exception that
+// escapes a slot or event handler would otherwise reach the event loop and
+// terminate the process, losing all unsaved work. UI -> core entry points
+// catch exceptions themselves; anything that still slips through is reported
+// here and the event is dropped so the user can save and restart.
+class IrrigationApplication final : public QApplication {
+public:
+    using QApplication::QApplication;
+
+    bool notify(QObject* receiver, QEvent* event) override {
+        try {
+            return QApplication::notify(receiver, event);
+        } catch (const std::bad_alloc&) {
+            reportUnexpectedError(QStringLiteral("Out of memory."));
+        } catch (const std::exception& e) {
+            reportUnexpectedError(QString::fromUtf8(e.what()));
+        } catch (...) {
+            reportUnexpectedError(QStringLiteral("Unknown error."));
+        }
+        return false;
+    }
+
+private:
+    void reportUnexpectedError(const QString& detail) {
+        if (reporting_) {
+            return;  // Never recurse while the message box is up.
+        }
+        reporting_ = true;
+        QMessageBox::critical(
+            activeWindow(),
+            QStringLiteral("Unexpected Error"),
+            QStringLiteral("An unexpected internal error occurred:\n\n%1\n\n"
+                           "The last operation may not have completed. Please save your "
+                           "work (preferably with Save As) and restart the application.")
+                .arg(detail));
+        reporting_ = false;
+    }
+
+    bool reporting_ = false;
+};
+
+}  // namespace
+
 int main(int argc, char* argv[]) {
-    QApplication app(argc, argv);
+    IrrigationApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("IrrigationApp"));
     app.setApplicationName(QStringLiteral("IrrigationApp"));
     app.setApplicationDisplayName(QStringLiteral("Dewdrop DripDraft"));

@@ -1,5 +1,7 @@
 # Code Review Findings & Fix Plan — 2026-12-19
 
+> **Status (2026-12-19): DONE.** WP1–WP9 and Phase 3 (system decimal separator) are merged; the follow-up review and its fixes are in `FINAL_REVIEW_2026-12-19.md`. Summary, verification and remaining items: `docs/PROGRESS.md` §22.
+
 Source: four read-only reviews (core priority areas; remaining core files; TIN/catalog/persistence parsers; Qt UI).
 "Confirmed" = traced through code with a concrete input (and hand/Python numerics for math); not executed in C++.
 Line numbers are from the baseline commit and may drift. † = from a sub-reviewer, not re-traced.

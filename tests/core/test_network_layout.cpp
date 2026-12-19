@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 IrrigationApp Contributors
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
+#include <optional>
 #include <set>
 
 #include "irrigation/contracts/curve_fitting.hpp"
@@ -499,7 +502,8 @@ TEST_CASE("Sprayline macro: fixed, even-fit, and >120% radius warning") {
     auto rFixed = engine->placeSprayline(proj, fixedP);
     REQUIRE(rFixed.ok());
     CHECK(rFixed.value->outletIds.size() == 4);
-    CHECK(rFixed.value->pipeIds.size() == 3);
+    // WP5: leading 0->1 piece (offset) + 1->4, 4->7, 7->10 = 4 pipes.
+    CHECK(rFixed.value->pipeIds.size() == 4);
     CHECK_NEAR(rFixed.value->actualSpacingM, 3.0, 1e-9);
     CHECK(rFixed.value->spacingExceeds120PctRadiusWarning);  // 3.0 > 1.2 * 2.0 = 2.4
 
@@ -781,4 +785,176 @@ TEST_CASE("Autohead macro: non-inverted % of 2R spacing, edge warnings, and Vari
     CHECK(sawCorner90);
     CHECK(sawEdge180);
     CHECK(sawInterior360);
+}
+
+// ---- WP5 regression tests (hand-computed coordinates) ----
+
+namespace {
+std::optional<Point2D> getHydraulicNodePosition(const EntityVariant& e) {
+    if (const auto* o = std::get_if<OutletEntity>(&e)) return o->position;
+    if (const auto* j = std::get_if<HydraulicJunctionEntity>(&e)) return j->position;
+    if (const auto* v = std::get_if<ControlValveEntity>(&e)) return v->position;
+    if (const auto* w = std::get_if<WaterSupplyEntity>(&e)) return w->position;
+    return std::nullopt;
+}
+double wp5PipeLength(const Project& proj, EntityId id) {
+    const auto& pipe = std::get<PipeEntity>(*proj.findEntity(id));
+    const auto a = getHydraulicNodePosition(*proj.findEntity(pipe.startNodeId));
+    const auto b = getHydraulicNodePosition(*proj.findEntity(pipe.endNodeId));
+    return std::hypot(a->x - b->x, a->y - b->y);
+}
+}  // namespace
+
+TEST_CASE("WP5 Sprayline fixed spacing keeps trailing piece to the clicked end (0..10 step 3)") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    SpraylineParams p;
+    p.start = {0.0, 0.0};
+    p.end = {10.0, 0.0};
+    p.outletSpacingM = 3.0;
+    p.offsetM = 0.0;
+    p.fixedSpacing = true;
+    auto r = engine->placeSprayline(proj, p);
+    REQUIRE(r.ok());
+    // Outlets at 0, 3, 6, 9; pipes 0-3, 3-6, 6-9 and trailing 9-10.
+    CHECK(r.value->outletIds.size() == 4);
+    REQUIRE(r.value->pipeIds.size() == 4);
+    double total = 0.0;
+    for (EntityId id : r.value->pipeIds) total += wp5PipeLength(proj, id);
+    CHECK_NEAR(total, 10.0, 1e-9);
+    CHECK_NEAR(wp5PipeLength(proj, r.value->pipeIds.back()), 1.0, 1e-9);
+}
+
+TEST_CASE("WP5 Sprayline offset adds a leading pipe piece (0..10 step 3 offset 1)") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    SpraylineParams p;
+    p.start = {0.0, 0.0};
+    p.end = {10.0, 0.0};
+    p.outletSpacingM = 3.0;
+    p.offsetM = 1.0;
+    p.fixedSpacing = true;
+    auto r = engine->placeSprayline(proj, p);
+    REQUIRE(r.ok());
+    REQUIRE(r.value->pipeIds.size() == 4);
+    double total = 0.0;
+    for (EntityId id : r.value->pipeIds) total += wp5PipeLength(proj, id);
+    CHECK_NEAR(total, 10.0, 1e-9);
+    CHECK_NEAR(wp5PipeLength(proj, r.value->pipeIds.front()), 1.0, 1e-9);
+}
+
+TEST_CASE("WP5 Autohead 12x12 R=3.5: interior heads keep 0.5*sMin clearance from edges and heads") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    proj.catalog.outlets.push_back(makeOutletItem("W5_O", OutletArcType::Fixed, 360.0, 20.0));
+    proj.catalog.nozzles.push_back(makeNozzleItem("W5_N", 100.0, 0.5, 3.5, 0.0, 10.0, 30.0));  // R = 3.5
+    AutoheadParams p;
+    p.polygon = {{0.0, 0.0}, {12.0, 0.0}, {12.0, 12.0}, {0.0, 12.0}};
+    p.catalogOutletId = "W5_O";
+    p.linkedNozzleId = "W5_N";
+    auto res = engine->placeAutohead(proj, p);
+    REQUIRE(res.ok());
+    // sMin = 0.4*7 = 2.8, clearance 1.4. Perimeter: 4 corners + 2 per 12 m edge = 12 heads.
+    std::vector<Point2D> pts;
+    int onBoundary = 0;
+    for (EntityId id : res.value->outletIds) {
+        const auto pos = getHydraulicNodePosition(*proj.findEntity(id));
+        REQUIRE(pos.has_value());
+        pts.push_back(*pos);
+        const bool onB = std::abs(pos->x) < 1e-9 || std::abs(pos->y) < 1e-9 ||
+                         std::abs(pos->x - 12.0) < 1e-9 || std::abs(pos->y - 12.0) < 1e-9;
+        if (onB) {
+            ++onBoundary;
+        } else {
+            const double edgeDist =
+                std::min(std::min(pos->x, pos->y), std::min(12.0 - pos->x, 12.0 - pos->y));
+            CHECK(edgeDist >= 1.4 - 1e-9);
+        }
+    }
+    CHECK(onBoundary == 12);
+    for (std::size_t i = 0; i < pts.size(); ++i) {
+        for (std::size_t j = i + 1; j < pts.size(); ++j) {
+            CHECK(std::hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y) >= 1.4 - 1e-9);
+        }
+    }
+    // Grid point (3.5, 3.5) is interior and clear of all perimeter heads.
+    bool saw = false;
+    for (const auto& q : pts) saw = saw || (std::abs(q.x - 3.5) < 1e-9 && std::abs(q.y - 3.5) < 1e-9);
+    CHECK(saw);
+}
+
+TEST_CASE("WP5 Autohead infeasible edges warn and use closest achievable spacing") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    proj.catalog.outlets.push_back(makeOutletItem("W5_O", OutletArcType::Fixed, 360.0, 20.0));
+    proj.catalog.nozzles.push_back(makeNozzleItem("W5_N", 100.0, 0.5, 3.5, 0.0, 10.0, 30.0));  // [2.8, 4.2]
+    AutoheadParams p;
+    // 5 x 10 rectangle: 10 m edges feasible (n=3 -> 3.33); 5 m edges infeasible (n=1 -> 5, n=2 -> 2.5).
+    p.polygon = {{0.0, 0.0}, {10.0, 0.0}, {10.0, 5.0}, {0.0, 5.0}};
+    p.catalogOutletId = "W5_O";
+    p.linkedNozzleId = "W5_N";
+    auto res = engine->placeAutohead(proj, p);
+    REQUIRE(res.ok());
+    CHECK(res.value->warnings.size() == 2);
+    bool midRight = false;
+    bool midLeft = false;
+    for (EntityId id : res.value->outletIds) {
+        const auto pos = getHydraulicNodePosition(*proj.findEntity(id));
+        midRight = midRight || (std::abs(pos->x - 10.0) < 1e-9 && std::abs(pos->y - 2.5) < 1e-9);
+        midLeft = midLeft || (std::abs(pos->x) < 1e-9 && std::abs(pos->y - 2.5) < 1e-9);
+    }
+    CHECK(midRight);  // 2.5 m spacing (closest to sMin 2.8), not 5 m
+    CHECK(midLeft);
+
+    // A 1 m edge is infeasible too (must warn).
+    auto proj2 = Project::createNew(UnitPreset::Metric);
+    proj2.catalog = proj.catalog;
+    AutoheadParams q = p;
+    q.polygon = {{0.0, 0.0}, {10.0, 0.0}, {10.0, 1.0}, {0.0, 1.0}};
+    auto res2 = engine->placeAutohead(proj2, q);
+    REQUIRE(res2.ok());
+    CHECK(res2.value->warnings.size() == 2);
+}
+
+TEST_CASE("WP5 Autohead rejects non-finite polygon vertices") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    AutoheadParams p;
+    const double inf = std::numeric_limits<double>::infinity();
+    p.polygon = {{0.0, 0.0}, {inf, 0.0}, {10.0, 10.0}};
+    CHECK(!engine->placeAutohead(proj, p).ok());
+    p.polygon = {{0.0, 0.0}, {std::numeric_limits<double>::quiet_NaN(), 0.0}, {10.0, 10.0}};
+    CHECK(!engine->placeAutohead(proj, p).ok());
+    p.polygon = {{0.0, 0.0}, {1e300, 0.0}, {1e300, 1e300}};
+    CHECK(!engine->placeAutohead(proj, p).ok());
+}
+
+TEST_CASE("WP5 ConnectOutlets connects an outlet near a non-junction pipe end") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    PlacementOptions placeOnly;
+    placeOnly.snapBehavior = DefaultSnapBehavior::Place;
+    OutletEntity end;
+    end.position = {10.0, 0.0};
+    auto endRes = engine->placeOutlet(proj, end, placeOnly);
+    REQUIRE(endRes.ok());
+    PipeEntity proto;
+    proto.catalogPipeId = "MAIN_P";
+    PlacementOptions connect;
+    connect.snapBehavior = DefaultSnapBehavior::Connect;
+    REQUIRE(engine->placePipeSegment(proj, {0.0, 0.0}, {10.0, 0.0}, proto, connect).ok());
+
+    OutletEntity near;
+    near.position = {10.1, 0.0};
+    auto nearRes = engine->placeOutlet(proj, near, placeOnly);
+    REQUIRE(nearRes.ok());
+
+    ConnectOutletsParams params;
+    params.snapToleranceM = 0.25;
+    auto res = engine->connectUnconnectedOutlets(proj, params);
+    REQUIRE(res.ok());
+    CHECK(res.value->skippedOutOfRangeCount == 0);
+    CHECK(res.value->connectedCount == 1);
+    REQUIRE(res.value->createdPipeIds.size() == 1);
+    CHECK_NEAR(wp5PipeLength(proj, res.value->createdPipeIds[0]), 0.1, 1e-9);
 }

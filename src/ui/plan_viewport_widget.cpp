@@ -522,6 +522,24 @@ void PlanViewportWidget::setProjectService(irrigation::core::IProjectService* pr
 void PlanViewportWidget::setProjectFilePath(const QString& path) {
     const QString cleaned = path.trimmed().isEmpty() ? QString() : QDir::cleanPath(path);
     if (projectFilePath_ != cleaned) {
+        // Save As to another folder: every image visible under the old path
+        // (next to the old project or approved) stays visible. Approve the
+        // resolved files before the base folder changes.
+        if (projectService_ && !projectFilePath_.isEmpty()) {
+            QStringList stillTrusted;
+            for (const auto& [uid, ent] : projectService_->currentProject().entities) {
+                Q_UNUSED(uid);
+                const auto* raster = std::get_if<irrigation::core::RasterImageEntity>(&ent);
+                if (!raster) {
+                    continue;
+                }
+                const QString resolved = resolvedRasterPath(*raster);
+                if (!resolved.isEmpty() && isRasterPathTrusted(resolved)) {
+                    stillTrusted.push_back(resolved);
+                }
+            }
+            approveRasterPaths(stillTrusted);
+        }
         projectFilePath_ = cleaned;
         rasterCache_.clear();
         update();
@@ -655,6 +673,9 @@ void PlanViewportWidget::resetForNewProject() {
 
     approvedRasterPaths_.clear();
     rasterCache_.clear();
+    // The next project's folder is set right after; the old folder must not
+    // carry trust over to the new project's images.
+    projectFilePath_.clear();
 
     if (activeTool_ != PlanTool::Select) {
         activeTool_ = PlanTool::Select;
@@ -2178,6 +2199,25 @@ bool PlanViewportWidget::deleteSelectedEntities() {
     const auto status = projectService_->applyMutation(
         "Delete Entities",
         [&](irrigation::core::Project& proj) -> irrigation::core::Status {
+            // The selection is one set: a node that feeds a tape may only go
+            // together with every tape it feeds (otherwise the tape would point
+            // at nothing). Checked before anything is deleted, independent of
+            // the selection order.
+            const std::unordered_set<irrigation::core::EntityId> deleting(toDelete.begin(), toDelete.end());
+            for (const auto& [tapeId, ent] : proj.entities) {
+                const auto* tape = std::get_if<irrigation::core::TapeEntity>(&ent);
+                if (!tape || tape->startNodeId == irrigation::core::kInvalidEntityId ||
+                    deleting.count(tapeId) != 0 || deleting.count(tape->startNodeId) == 0) {
+                    continue;
+                }
+                return irrigation::core::Status::failure(
+                    irrigation::core::ErrorCode::ValidationFailed,
+                    tr("The selected node %1 feeds tape %2. Delete the tape together with "
+                       "the node, or move the tape first.")
+                        .arg(static_cast<qulonglong>(tape->startNodeId))
+                        .arg(static_cast<qulonglong>(tapeId))
+                        .toStdString());
+            }
             std::vector<irrigation::core::EntityId> nonHydraulicIds;
             nonHydraulicIds.reserve(toDelete.size());
             for (const auto id : toDelete) {
@@ -2186,7 +2226,10 @@ bool PlanViewportWidget::deleteSelectedEntities() {
                     continue;
                 }
                 const auto type = irrigation::core::getEntityType(*ent);
-                if (isHydraulicEntityType(type) && networkEngine_) {
+                // Tapes are not network nodes/edges: the network engine refuses
+                // them, the generic delete removes them.
+                if (isHydraulicEntityType(type) && type != irrigation::core::EntityType::Tape &&
+                    networkEngine_) {
                     const auto st = networkEngine_->deleteHydraulicEntity(proj, id);
                     if (!st.ok()) {
                         return st;
@@ -2287,6 +2330,11 @@ void PlanViewportWidget::commitGeometricEntity(
     const QString& label) {
     if (!projectService_) {
         return;
+    }
+    if (entity.kind == irrigation::core::GeometricPrimitiveKind::Dimension &&
+        std::isfinite(dimensionStyle_.textHeight) && dimensionStyle_.textHeight > 0.0) {
+        // Draw > Dimension > Settings: text height of new dimensions.
+        entity.textHeightM = dimensionStyle_.textHeight;
     }
     irrigation::core::EntityId createdId = irrigation::core::kInvalidEntityId;
     const auto status = projectService_->applyMutation(
@@ -2606,7 +2654,7 @@ void PlanViewportWidget::commitDimensionLeaderDraft() {
                                    ? pendingText_
                                    : leaderDatumStyle_.leaderText;
     auto dim = irrigation::core::makeDimensionEntity(
-        draftPoints_, "leader", leaderText.toStdString(), 0.0,
+        draftPoints_, "leader", leaderText.toStdString(), leaderDatumStyle_.offset,
         dimensionLayer(activeDrawingLayer()));
     basePoint_ = draftPoints_.back();
     draftPoints_.clear();
@@ -2629,8 +2677,9 @@ void PlanViewportWidget::commitDimensionDatumDraft() {
             label = QStringLiteral("Y %1").arg(formatDimensionLength(tip.y));
             break;
         case LeaderDatumStyle::DatumMode::XY:
-            label = QStringLiteral("(%1, %2)")
-                        .arg(formatDimensionLength(tip.x), formatDimensionLength(tip.y));
+            label = QStringLiteral("(%1%2 %3)")
+                        .arg(formatDimensionLength(tip.x), QString(listSeparator()),
+                             formatDimensionLength(tip.y));
             break;
     }
     if (pts.size() >= 2) {
@@ -2642,7 +2691,7 @@ void PlanViewportWidget::commitDimensionDatumDraft() {
     basePoint_ = pts.back();
     draftPoints_.clear();
     auto ent = irrigation::core::makeDimensionEntity(
-        std::move(pts), "datum", label.toStdString(), 0.0,
+        std::move(pts), "datum", label.toStdString(), leaderDatumStyle_.offset,
         dimensionLayer(activeDrawingLayer()));
     commitGeometricEntity(std::move(ent), tr("Place Datum"));
 }
@@ -3570,8 +3619,9 @@ void PlanViewportWidget::handleToolClick(const irrigation::core::Point2D& worldP
                 const double dx = worldPt.x - draftPoints_[0].x;
                 const double dy = worldPt.y - draftPoints_[0].y;
                 const QString label = decorateDimensionLabel(
-                    QStringLiteral("(%1, %2)")
-                        .arg(formatDimensionLength(dx), formatDimensionLength(dy)));
+                    QStringLiteral("(%1%2 %3)")
+                        .arg(formatDimensionLength(dx), QString(listSeparator()),
+                             formatDimensionLength(dy)));
                 auto ent = irrigation::core::makeDimensionEntity(
                     {draftPoints_[0], worldPt}, "ordinate", label.toStdString(), 0.0,
                     dimensionLayer(layer));
@@ -4271,8 +4321,8 @@ void PlanViewportWidget::keyPressEvent(QKeyEvent* event) {
     } else if (event->key() == Qt::Key_F9) {
         basePoint_ = cursorWorld_;
         emitCursorReadout(cursorWorld_);
-        emit statusMessage(tr("Relative base point reset to (%1, %2).")
-                               .arg(formatNumber(basePoint_.x, 2), formatNumber(basePoint_.y, 2)));
+        emit statusMessage(tr("Relative base point reset to (%1).")
+                               .arg(formatPair(basePoint_.x, basePoint_.y, 2)));
         update();
         event->accept();
         return;
@@ -4820,7 +4870,7 @@ void PlanViewportWidget::drawGeometricPrimitive(
             painter.drawLine(p1 - tick, p1 + tick);
             painter.drawLine(p2 - tick, p2 + tick);
             const QString label = prim.text.empty()
-                                      ? formatNumber(distance2D(prim.points[0], prim.points[1]), 2)
+                                      ? formatDimensionLength(distance2D(prim.points[0], prim.points[1]))
                                       : QString::fromStdString(prim.text);
             painter.drawText(0.5 * (p1 + p2) + QPointF(target.scaledPen(4.0), -target.scaledPen(4.0)),
                              label);
@@ -5248,7 +5298,9 @@ void PlanViewportWidget::drawNonGeometricEntity(
                     if (rawName.isEmpty()) {
                         label = QStringLiteral("Missing Image");
                     } else if (!trusted) {
-                        label = QStringLiteral("Not loaded (outside project folder): %1").arg(rawName);
+                        label = tr("Not loaded (outside project folder): %1\n"
+                                   "Open Properties and press OK to load it.")
+                                    .arg(rawName);
                     } else {
                         label = QStringLiteral("Missing: %1").arg(rawName);
                     }

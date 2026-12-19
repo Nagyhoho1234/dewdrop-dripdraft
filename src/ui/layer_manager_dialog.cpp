@@ -2133,6 +2133,11 @@ void LayerManagerDialog::setCurrentViewBounds(const irrigation::core::BoundingBo
     currentViewBounds_ = bounds;
 }
 
+void LayerManagerDialog::setCurrentViewBoundsProvider(
+    std::function<irrigation::core::BoundingBox2D()> provider) {
+    currentViewBoundsProvider_ = std::move(provider);
+}
+
 void LayerManagerDialog::buildLayersTab(QWidget* tab) {
     auto* layout = new QVBoxLayout(tab);
     layout->setContentsMargins(8, 8, 8, 8);
@@ -2315,13 +2320,11 @@ void LayerManagerDialog::refreshViewsList() {
                                         ? tr(" [Group: %1]").arg(QString::fromStdString(*v.syncedLayerGroup))
                                         : QString();
         auto* item = new QListWidgetItem(
-            tr("%1  (%2, %3) â€“ (%4, %5)%6")
-                .arg(name)
-                .arg(formatNumber(v.minCorner.x, 1))
-                .arg(formatNumber(v.minCorner.y, 1))
-                .arg(formatNumber(v.maxCorner.x, 1))
-                .arg(formatNumber(v.maxCorner.y, 1))
-                .arg(groupSuffix),
+            tr("%1  (%2) - (%3)%4")
+                .arg(name,
+                     formatPair(v.minCorner.x, v.minCorner.y, 1),
+                     formatPair(v.maxCorner.x, v.maxCorner.y, 1),
+                     groupSuffix),
             viewsList_);
         item->setData(Qt::UserRole, name);
     }
@@ -2602,6 +2605,9 @@ void LayerManagerDialog::onSaveView() {
     }
     irrigation::core::SavedView view;
     view.name = name.toStdString();
+    if (currentViewBoundsProvider_) {
+        currentViewBounds_ = currentViewBoundsProvider_();
+    }
     if (currentViewBounds_.valid) {
         view.minCorner = currentViewBounds_.min;
         view.maxCorner = currentViewBounds_.max;

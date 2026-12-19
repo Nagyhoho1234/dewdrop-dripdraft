@@ -111,10 +111,22 @@ public:
     // Draw > Dimension > Settings values applied to newly drawn dimensions.
     struct DimensionStyle {
         QString layer;          // empty = current drawing layer
+        int modeIndex = 0;      // 0=Single, 1=Cumulative, 2=Partitioned
+        int directionIndex = 2; // 0=Horizontal, 1=Vertical, 2=Aligned, 3=Angle
+        double angleDeg = 0.0;
+        double extensionOffset = 0.15;
+        double extensionAbove = 0.2;
+        double extensionBelow = 0.0;
+        QString arrowType = QStringLiteral("Arrow");
+        double arrowSize = 0.35;
+        double arrowAngleDeg = 20.0;
         QString textPrefix;
         QString textSuffix;
         bool textOverwrite = false;
         QString textOverwriteValue;
+        double textHeight = 0.35;   // world metres, stored on new dimensions
+        double charSpacePct = 20.0;
+        double slantAngleDeg = 0.0;
 
         bool operator==(const DimensionStyle& other) const = default;
     };
@@ -124,6 +136,11 @@ public:
         enum class DatumMode { X, Y, XY };
         DatumMode datumMode = DatumMode::XY;
         QString leaderText;     // empty = use the pending text
+        double offset = 0.2;
+        double shoulderLength = 0.5;
+        QString arrowType = QStringLiteral("Arrow");
+        double arrowSize = 0.35;
+        double arrowAngleDeg = 20.0;
 
         bool operator==(const LeaderDatumStyle& other) const = default;
     };

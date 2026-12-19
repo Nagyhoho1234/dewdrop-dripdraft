@@ -115,6 +115,26 @@ public:
     [[nodiscard]] double textHeight() const;
     [[nodiscard]] double charSpacePct() const;
     [[nodiscard]] double slantAngleDeg() const;
+
+    // Seed the dialog from the current dimension style (an unknown layer
+    // name leaves the layer selection unchanged).
+    void setLayer(const QString& layer);
+    void setModeIndex(int index);
+    void setDirectionIndex(int index);
+    void setAngleDeg(double deg);
+    void setExtensionOffset(double value);
+    void setExtensionAbove(double value);
+    void setExtensionBelow(double value);
+    void setArrowType(const QString& type);
+    void setArrowSize(double value);
+    void setArrowAngleDeg(double deg);
+    void setTextPrefix(const QString& text);
+    void setTextSuffix(const QString& text);
+    void setTextOverwrite(bool overwrite);
+    void setTextOverwriteValue(const QString& text);
+    void setTextHeight(double value);
+    void setCharSpacePct(double pct);
+    void setSlantAngleDeg(double deg);
 private:
     QComboBox* layerCombo_ = nullptr;
     QRadioButton* modeSingleRadio_ = nullptr;
@@ -174,6 +194,15 @@ public:
     [[nodiscard]] QString arrowType() const;
     [[nodiscard]] double arrowSize() const;
     [[nodiscard]] double arrowAngleDeg() const;
+
+    // Seed the dialog from the current leader / datum style.
+    void setDatumMode(DatumMode mode);
+    void setText(const QString& text);
+    void setOffset(double value);
+    void setShoulderLength(double value);
+    void setArrowType(const QString& type);
+    void setArrowSize(double value);
+    void setArrowAngleDeg(double deg);
 private:
     QRadioButton* modeXRadio_ = nullptr;
     QRadioButton* modeYRadio_ = nullptr;

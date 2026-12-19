@@ -193,6 +193,11 @@ public:
     // changes (Cancel keeps the current project). Returns true if opened.
     bool openRecentProject(const QString& filePath);
 
+    // Asks whether the image of raster `imageId` may be loaded when it lies
+    // outside the project folder (e.g. it was declined when the project was
+    // opened). Returns true when the image is trusted afterwards. Modal.
+    bool requestRasterImageApproval(irrigation::core::EntityId imageId);
+
 signals:
     void errorOccurred(irrigation::core::ErrorCode code, const QString& message);
     void sessionStateChanged();
@@ -402,7 +407,11 @@ private:
     void invalidateHydraulicResults();
     void resetSessionStateForNewProject();
     void addRecentFile(const QString& filePath);
+    // Prompts for untrusted raster paths the user has not declined yet in
+    // this project session; declined paths are remembered.
     void confirmUntrustedRasterPaths();
+    // Shows the "Load External Images?" prompt; true when the user approved.
+    bool askToLoadExternalImages(const QStringList& paths);
     [[nodiscard]] QString sessionDisplayName() const;
     [[nodiscard]] QString lengthUnitSymbolText() const;
     bool maybeSave();
@@ -433,6 +442,8 @@ private:
     std::optional<irrigation::core::HydraulicDesignReport> lastDesignReport_;
     std::optional<irrigation::core::FittingSelectionReport> lastFittingReport_;
     std::optional<irrigation::core::PlotLayoutInstance> lastPlotLayout_;
+    // Raster paths the user declined to load in the current project session.
+    QStringList declinedRasterPaths_;
     irrigation::core::ImportExportSettings importExportSettings_;
     irrigation::core::LabelSettings labelSettings_ =
         irrigation::core::LabelSettings::createDefaults();

@@ -13,6 +13,7 @@
 #include <QImage>
 #include <QInputDialog>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPixmap>
@@ -31,6 +32,7 @@
 #include "import_repair_dialogs.hpp"
 #include "plot_dialogs.hpp"
 #include "drawing_dialogs.hpp"
+#include "layer_manager_dialog.hpp"
 #include "settings_sheet_dialog.hpp"
 #include "irrigation/contracts/bom_costing.hpp"
 #include "irrigation/contracts/cad_editing.hpp"
@@ -130,6 +132,7 @@ struct SettingsKeyRestorer {
 class ThrowingProjectService : public irrigation::core::IProjectService {
 public:
     ThrowingProjectService() : inner_(irrigation::core::createProjectService()) {}
+    bool throwOnValidate = false;
 
     irrigation::core::Status newProject(irrigation::core::UnitPreset p,
                                         irrigation::core::DesignSize s) override {
@@ -151,6 +154,9 @@ public:
         return inner_->setUnitPreset(p);
     }
     irrigation::core::ValidationReport validateCurrentProject() const override {
+        if (throwOnValidate) {
+            throw std::runtime_error("simulated validate failure");
+        }
         return inner_->validateCurrentProject();
     }
     irrigation::core::Result<irrigation::core::BackupResult> triggerAutoBackup() const override {
@@ -1555,6 +1561,491 @@ private slots:
         // A new project forgets approvals.
         QVERIFY(window.newProjectAction());
         QVERIFY(!vp->isRasterPathTrusted(QDir::cleanPath(outsidePng)));
+    }
+
+    void saveAsToAnotherFolderKeepsRastersVisible() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QDir rootDir(root.path());
+        QVERIFY(rootDir.mkpath(QStringLiteral("a")));
+        QVERIFY(rootDir.mkpath(QStringLiteral("b")));
+        QVERIFY(rootDir.mkpath(QStringLiteral("c")));
+        const QString dirA = rootDir.filePath(QStringLiteral("a"));
+        const QString dirB = rootDir.filePath(QStringLiteral("b"));
+        const QString dirC = rootDir.filePath(QStringLiteral("c"));
+        const QString besideA = QDir(dirA).filePath(QStringLiteral("site.png"));
+        const QString elsewhere = QDir(dirC).filePath(QStringLiteral("other.png"));
+        QVERIFY(writeSolidPng(besideA, Qt::blue));
+        QVERIFY(writeSolidPng(elsewhere, Qt::green));
+
+        irrigation::ui::MainWindow window;
+        QVERIFY(window.saveProjectToFile(QDir(dirA).filePath(QStringLiteral("p.irrproj"))));
+        QVERIFY(mutableService(window).applyMutation("Add rasters", [&](irrigation::core::Project& p) {
+            for (const QString& path : {besideA, elsewhere}) {
+                irrigation::core::RasterImageEntity r;
+                r.filePath = path.toUtf8().toStdString();
+                r.widthM = 10.0;
+                r.heightM = 10.0;
+                p.addEntity(r);
+            }
+            return irrigation::core::Status::success();
+        }).ok());
+        auto* vp = window.planViewport();
+        QVERIFY(vp->isRasterPathTrusted(QDir::cleanPath(besideA)));
+        QCOMPARE(vp->untrustedRasterPaths(), QStringList{QDir::cleanPath(elsewhere)});
+
+        // Save As into another folder: the image that was visible (next to
+        // the old project) stays visible; the never-approved one stays hidden.
+        QVERIFY(window.saveProjectToFile(QDir(dirB).filePath(QStringLiteral("p2.irrproj"))));
+        QVERIFY(vp->isRasterPathTrusted(QDir::cleanPath(besideA)));
+        QCOMPARE(vp->untrustedRasterPaths(), QStringList{QDir::cleanPath(elsewhere)});
+
+        // Opening another project must not inherit trust from the folder of
+        // the project open before it.
+        {
+            irrigation::ui::MainWindow writer;
+            QVERIFY(mutableService(writer).applyMutation("Add raster", [&](irrigation::core::Project& p) {
+                irrigation::core::RasterImageEntity r;
+                r.filePath = besideA.toUtf8().toStdString();
+                r.widthM = 10.0;
+                r.heightM = 10.0;
+                p.addEntity(r);
+                return irrigation::core::Status::success();
+            }).ok());
+            QVERIFY(writer.saveProjectToFile(QDir(dirC).filePath(QStringLiteral("q.irrproj"))));
+        }
+        irrigation::ui::MainWindow reader;
+        QVERIFY(reader.saveProjectToFile(QDir(dirA).filePath(QStringLiteral("r.irrproj"))));
+        QVERIFY(reader.openProjectFile(QDir(dirC).filePath(QStringLiteral("q.irrproj"))));
+        QCOMPARE(reader.planViewport()->untrustedRasterPaths(),
+                 QStringList{QDir::cleanPath(besideA)});
+    }
+
+    void rasterDeclinedAtOpenCanBeApprovedLater() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QDir rootDir(root.path());
+        QVERIFY(rootDir.mkpath(QStringLiteral("proj")));
+        const QString outside = rootDir.filePath(QStringLiteral("outside.png"));
+        QVERIFY(writeSolidPng(outside, Qt::red));
+        const QString projPath = rootDir.filePath(QStringLiteral("proj/p.irrproj"));
+        {
+            irrigation::ui::MainWindow writer;
+            QVERIFY(mutableService(writer).applyMutation("Add raster", [&](irrigation::core::Project& p) {
+                irrigation::core::RasterImageEntity r;
+                r.filePath = outside.toUtf8().toStdString();
+                r.widthM = 10.0;
+                r.heightM = 10.0;
+                p.addEntity(r);
+                return irrigation::core::Status::success();
+            }).ok());
+            QVERIFY(writer.saveProjectToFile(projPath));
+        }
+        irrigation::ui::MainWindow window;
+        QVERIFY(window.openProjectFile(projPath));
+        auto* vp = window.planViewport();
+        QCOMPARE(vp->untrustedRasterPaths(), QStringList{QDir::cleanPath(outside)});
+        irrigation::core::EntityId rasterId = irrigation::core::kInvalidEntityId;
+        for (const auto& [id, ent] : window.projectService().currentProject().entities) {
+            if (std::holds_alternative<irrigation::core::RasterImageEntity>(ent)) rasterId = id;
+        }
+        QVERIFY(rasterId != irrigation::core::kInvalidEntityId);
+
+        {
+            ModalResponder no([](QWidget* w) { return clickMessageBoxButton(w, QMessageBox::No); });
+            QVERIFY(!window.requestRasterImageApproval(rasterId));
+            QCOMPARE(no.handled, 1);
+        }
+        QVERIFY(!vp->isRasterPathTrusted(QDir::cleanPath(outside)));
+        {
+            ModalResponder yes([](QWidget* w) { return clickMessageBoxButton(w, QMessageBox::Yes); });
+            QVERIFY(window.requestRasterImageApproval(rasterId));
+            QCOMPARE(yes.handled, 1);
+        }
+        QVERIFY(vp->isRasterPathTrusted(QDir::cleanPath(outside)));
+        QVERIFY(vp->untrustedRasterPaths().isEmpty());
+        // Already trusted: no prompt.
+        QVERIFY(window.requestRasterImageApproval(rasterId));
+    }
+
+    void dimensionSettingsDialogSeedsAndConsumesAllFields() {
+        irrigation::ui::MainWindow window;
+        auto* vp = window.planViewport();
+        QVERIFY(mutableService(window).applyMutation("Add layer", [](irrigation::core::Project& p) {
+            irrigation::core::Layer l;
+            l.name = "DIMS";
+            p.layers.push_back(l);
+            return irrigation::core::Status::success();
+        }).ok());
+        irrigation::ui::PlanViewportWidget::DimensionStyle style;
+        style.layer = QStringLiteral("DIMS");
+        style.modeIndex = 2;
+        style.directionIndex = 3;
+        style.angleDeg = 30.5;
+        style.extensionOffset = 0.4;
+        style.extensionAbove = 0.6;
+        style.extensionBelow = 0.1;
+        style.arrowType = QStringLiteral("Slash");
+        style.arrowSize = 0.5;
+        style.arrowAngleDeg = 35.0;
+        style.textPrefix = QStringLiteral("L=");
+        style.textSuffix = QStringLiteral(" approx");
+        style.textOverwrite = true;
+        style.textOverwriteValue = QStringLiteral("TBD");
+        style.textHeight = 0.8;
+        style.charSpacePct = 45.0;
+        style.slantAngleDeg = -12.0;
+        vp->setDimensionStyle(style);
+
+        auto* act = window.findChild<QAction*>(QStringLiteral("actionDimSettings"));
+        QVERIFY(act != nullptr);
+        // Reopen + OK without touching anything keeps every field.
+        bool seeded = false;
+        {
+            ModalResponder ok([&](QWidget* w) {
+                auto* dlg = qobject_cast<irrigation::ui::DimensionSettingsDialog*>(w);
+                if (!dlg) return false;
+                seeded = dlg->layer() == QStringLiteral("DIMS") && dlg->modeIndex() == 2 &&
+                         dlg->directionIndex() == 3 && dlg->angleDeg() == 30.5 &&
+                         dlg->extensionOffset() == 0.4 && dlg->extensionAbove() == 0.6 &&
+                         dlg->extensionBelow() == 0.1 && dlg->arrowType() == QStringLiteral("Slash") &&
+                         dlg->arrowSize() == 0.5 && dlg->arrowAngleDeg() == 35.0 &&
+                         dlg->textPrefix() == QStringLiteral("L=") &&
+                         dlg->textSuffix() == QStringLiteral(" approx") && dlg->textOverwrite() &&
+                         dlg->textOverwriteValue() == QStringLiteral("TBD") &&
+                         dlg->textHeight() == 0.8 && dlg->charSpacePct() == 45.0 &&
+                         dlg->slantAngleDeg() == -12.0;
+                dlg->accept();
+                return true;
+            });
+            act->trigger();
+            QCOMPARE(ok.handled, 1);
+        }
+        QVERIFY(seeded);
+        QVERIFY(vp->dimensionStyle() == style);
+
+        // Every edited field reaches the viewport style.
+        {
+            ModalResponder edit([&](QWidget* w) {
+                auto* dlg = qobject_cast<irrigation::ui::DimensionSettingsDialog*>(w);
+                if (!dlg) return false;
+                dlg->setModeIndex(1);
+                dlg->setDirectionIndex(0);
+                dlg->setAngleDeg(-45.0);
+                dlg->setExtensionOffset(0.25);
+                dlg->setExtensionAbove(0.3);
+                dlg->setExtensionBelow(0.05);
+                dlg->setArrowType(QStringLiteral("Circle"));
+                dlg->setArrowSize(0.2);
+                dlg->setArrowAngleDeg(15.0);
+                dlg->setTextPrefix(QStringLiteral("D "));
+                dlg->setTextSuffix(QString());
+                dlg->setTextOverwrite(false);
+                dlg->setTextOverwriteValue(QString());
+                dlg->setTextHeight(1.25);
+                dlg->setCharSpacePct(10.0);
+                dlg->setSlantAngleDeg(5.0);
+                dlg->accept();
+                return true;
+            });
+            act->trigger();
+            QCOMPARE(edit.handled, 1);
+        }
+        const auto& s = vp->dimensionStyle();
+        QCOMPARE(s.layer, QStringLiteral("DIMS"));
+        QCOMPARE(s.modeIndex, 1);
+        QCOMPARE(s.directionIndex, 0);
+        QCOMPARE(s.angleDeg, -45.0);
+        QCOMPARE(s.extensionOffset, 0.25);
+        QCOMPARE(s.extensionAbove, 0.3);
+        QCOMPARE(s.extensionBelow, 0.05);
+        QCOMPARE(s.arrowType, QStringLiteral("Circle"));
+        QCOMPARE(s.arrowSize, 0.2);
+        QCOMPARE(s.arrowAngleDeg, 15.0);
+        QCOMPARE(s.textPrefix, QStringLiteral("D "));
+        QCOMPARE(s.textSuffix, QString());
+        QCOMPARE(s.textOverwrite, false);
+        QCOMPARE(s.textHeight, 1.25);
+        QCOMPARE(s.charSpacePct, 10.0);
+        QCOMPARE(s.slantAngleDeg, 5.0);
+
+        // The text height is stored on newly drawn dimensions.
+        vp->setRunningSnaps({});
+        vp->setActiveTool(irrigation::ui::PlanTool::DimensionLinear);
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("0,0")));
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("10,0")));
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("10,5")));
+        const irrigation::core::GeometricPrimitiveEntity* dim = nullptr;
+        for (const auto& [id, ent] : window.projectService().currentProject().entities) {
+            if (const auto* g = std::get_if<irrigation::core::GeometricPrimitiveEntity>(&ent)) {
+                if (g->kind == irrigation::core::GeometricPrimitiveKind::Dimension) dim = g;
+            }
+        }
+        QVERIFY(dim != nullptr);
+        QCOMPARE(dim->textHeightM, 1.25);
+        QCOMPARE(dim->base.layer, std::string("DIMS"));
+    }
+
+    void leaderDatumSettingsDialogSeedsAndConsumesAllFields() {
+        irrigation::ui::MainWindow window;
+        auto* vp = window.planViewport();
+        irrigation::ui::PlanViewportWidget::LeaderDatumStyle style;
+        style.datumMode = irrigation::ui::PlanViewportWidget::LeaderDatumStyle::DatumMode::Y;
+        style.leaderText = QStringLiteral("Valve box");
+        style.offset = 0.45;
+        style.shoulderLength = 1.5;
+        style.arrowType = QStringLiteral("Circle");
+        style.arrowSize = 0.6;
+        style.arrowAngleDeg = 40.0;
+        vp->setLeaderDatumStyle(style);
+
+        auto* act = window.findChild<QAction*>(QStringLiteral("actionDimLeaderDatumSettings"));
+        QVERIFY(act != nullptr);
+        bool seeded = false;
+        {
+            ModalResponder ok([&](QWidget* w) {
+                auto* dlg = qobject_cast<irrigation::ui::LeaderDatumSettingsDialog*>(w);
+                if (!dlg) return false;
+                seeded = dlg->datumMode() == irrigation::ui::LeaderDatumSettingsDialog::DatumMode::Y &&
+                         dlg->text() == QStringLiteral("Valve box") && dlg->offset() == 0.45 &&
+                         dlg->shoulderLength() == 1.5 && dlg->arrowType() == QStringLiteral("Circle") &&
+                         dlg->arrowSize() == 0.6 && dlg->arrowAngleDeg() == 40.0;
+                dlg->accept();
+                return true;
+            });
+            act->trigger();
+            QCOMPARE(ok.handled, 1);
+        }
+        QVERIFY(seeded);
+        QVERIFY(vp->leaderDatumStyle() == style);
+
+        {
+            ModalResponder edit([&](QWidget* w) {
+                auto* dlg = qobject_cast<irrigation::ui::LeaderDatumSettingsDialog*>(w);
+                if (!dlg) return false;
+                dlg->setDatumMode(irrigation::ui::LeaderDatumSettingsDialog::DatumMode::X);
+                dlg->setText(QStringLiteral("  Tap  "));
+                dlg->setOffset(0.3);
+                dlg->setShoulderLength(0.75);
+                dlg->setArrowType(QStringLiteral("Slash"));
+                dlg->setArrowSize(0.15);
+                dlg->setArrowAngleDeg(25.0);
+                dlg->accept();
+                return true;
+            });
+            act->trigger();
+            QCOMPARE(edit.handled, 1);
+        }
+        const auto& s = vp->leaderDatumStyle();
+        QVERIFY(s.datumMode == irrigation::ui::PlanViewportWidget::LeaderDatumStyle::DatumMode::X);
+        QCOMPARE(s.leaderText, QStringLiteral("Tap"));
+        QCOMPARE(s.offset, 0.3);
+        QCOMPARE(s.shoulderLength, 0.75);
+        QCOMPARE(s.arrowType, QStringLiteral("Slash"));
+        QCOMPARE(s.arrowSize, 0.15);
+        QCOMPARE(s.arrowAngleDeg, 25.0);
+    }
+
+    void layerManagerSavesLiveViewAfterRestore() {
+        irrigation::ui::MainWindow window;
+        window.resize(900, 700);
+        auto* vp = window.planViewport();
+        irrigation::core::BoundingBox2D farAway;
+        farAway.expand(irrigation::core::Point2D{1000.0, 1000.0});
+        farAway.expand(irrigation::core::Point2D{1100.0, 1080.0});
+        irrigation::core::BoundingBox2D home;
+        home.expand(irrigation::core::Point2D{0.0, 0.0});
+        home.expand(irrigation::core::Point2D{50.0, 40.0});
+        vp->zoomToBounds(home, 0.0);
+        const auto openedAt = vp->currentViewBounds();
+        QVERIFY(openedAt.valid);
+
+        auto* act = window.findChild<QAction*>(QStringLiteral("actionSettingsLayerManager"));
+        QVERIFY(act != nullptr);
+        bool saved = false;
+        irrigation::core::BoundingBox2D liveView;
+        ModalResponder respond([&](QWidget* w) {
+            auto* dlg = qobject_cast<irrigation::ui::LayerManagerDialog*>(w);
+            if (!dlg) return false;
+            // The view changes while the dialog is open (as "Restore View" does).
+            vp->zoomToBounds(farAway, 0.0);
+            liveView = vp->currentViewBounds();
+            QLineEdit* nameEdit = nullptr;
+            for (auto* e : dlg->findChildren<QLineEdit*>()) {
+                if (e->placeholderText() == QStringLiteral("Saved view name")) nameEdit = e;
+            }
+            QPushButton* saveBtn = nullptr;
+            for (auto* b : dlg->findChildren<QPushButton*>()) {
+                if (b->text() == QStringLiteral("Save Current View")) saveBtn = b;
+            }
+            if (!nameEdit || !saveBtn) {
+                dlg->reject();
+                return true;
+            }
+            nameEdit->setText(QStringLiteral("Far"));
+            saveBtn->click();
+            saved = true;
+            dlg->accept();
+            return true;
+        });
+        act->trigger();
+        QVERIFY(saved);
+        const auto& views = window.projectService().currentProject().savedViews;
+        QCOMPARE(views.size(), std::size_t{1});
+        QCOMPARE(views.front().minCorner.x, liveView.min.x);
+        QCOMPARE(views.front().minCorner.y, liveView.min.y);
+        QCOMPARE(views.front().maxCorner.x, liveView.max.x);
+        QCOMPARE(views.front().maxCorner.y, liveView.max.y);
+        // Independent check: the stored view lies around the far-away box,
+        // nowhere near the view the dialog was opened with.
+        QVERIFY(views.front().minCorner.x > 900.0);
+        QVERIFY(views.front().maxCorner.y > 1000.0);
+    }
+
+    void settingsSheetLayerSwapAndRenameOntoDeletedName() {
+        const QStringList uiKeys = {
+            QStringLiteral("fullCrosshairs"), QStringLiteral("showSnapAperture"),
+            QStringLiteral("showSnapPreview"), QStringLiteral("showScrollBars"),
+            QStringLiteral("multiselect"), QStringLiteral("zoomFactor"),
+            QStringLiteral("hydraulicObjectInfo"), QStringLiteral("debugObjectInfo")};
+        std::vector<std::unique_ptr<SettingsKeyRestorer>> restorers;
+        for (const auto& k : uiKeys) {
+            restorers.push_back(std::make_unique<SettingsKeyRestorer>(
+                QStringLiteral("SettingsSheetUiDefaults/") + k));
+        }
+
+        irrigation::ui::MainWindow window;
+        auto& svc = mutableService(window);
+        QVERIFY(svc.applyMutation("Add layers", [](irrigation::core::Project& p) {
+            for (const auto& [name, width] : {std::pair<std::string, double>{"USER_A", 0.25},
+                                              std::pair<std::string, double>{"USER_B", 0.75},
+                                              std::pair<std::string, double>{"USER_C", 1.5}}) {
+                irrigation::core::Layer l;
+                l.name = name;
+                l.lineWidth = width;
+                p.layers.push_back(l);
+            }
+            return irrigation::core::Status::success();
+        }).ok());
+        auto* vp = window.planViewport();
+        const auto onA = vp->commitRectangle2Point({0.0, 0.0}, {1.0, 1.0});
+        const auto onB = vp->commitRectangle2Point({2.0, 0.0}, {3.0, 1.0});
+        QVERIFY(svc.applyMutation("Assign layers", [&](irrigation::core::Project& p) {
+            irrigation::core::getEntityBaseMutable(*p.findEntityMutable(onA)).layer = "USER_A";
+            irrigation::core::getEntityBaseMutable(*p.findEntityMutable(onB)).layer = "USER_B";
+            return irrigation::core::Status::success();
+        }).ok());
+
+        auto editLayers = [&](const std::function<void(QTableWidget*)>& edit) {
+            ModalResponder respond([&](QWidget* w) {
+                auto* dlg = qobject_cast<irrigation::ui::SettingsSheetDialog*>(w);
+                if (!dlg) return false;
+                if (auto* table = dlg->findChild<QTableWidget*>(QStringLiteral("settingsLayersTable"))) {
+                    edit(table);
+                }
+                auto* ok = dlg->findChild<QPushButton*>(QStringLiteral("settingsOkButton"));
+                if (!ok) return false;
+                ok->click();
+                return true;
+            });
+            window.findChild<QAction*>(QStringLiteral("actionSettingsClient"))->trigger();
+        };
+        auto rowOf = [](QTableWidget* table, const QString& name) {
+            for (int r = 0; r < table->rowCount(); ++r) {
+                if (table->item(r, 0) && table->item(r, 0)->text() == name) return r;
+            }
+            return -1;
+        };
+        auto layerWidth = [&](const std::string& name) {
+            for (const auto& l : window.projectService().currentProject().layers) {
+                if (l.name == name) return l.lineWidth;
+            }
+            return -1.0;
+        };
+        auto layerOf = [&](irrigation::core::EntityId id) {
+            return irrigation::core::getEntityBase(
+                       *window.projectService().currentProject().findEntity(id)).layer;
+        };
+
+        // 1. Swap A <-> B in one OK.
+        editLayers([&](QTableWidget* table) {
+            const int a = rowOf(table, QStringLiteral("USER_A"));
+            const int b = rowOf(table, QStringLiteral("USER_B"));
+            if (a < 0 || b < 0) return;
+            table->item(a, 0)->setText(QStringLiteral("USER_B"));
+            table->item(b, 0)->setText(QStringLiteral("USER_A"));
+        });
+        QVERIFY2(window.lastError().isEmpty(), qPrintable(window.lastError()));
+        QCOMPARE(layerWidth("USER_B"), 0.25);
+        QCOMPARE(layerWidth("USER_A"), 0.75);
+        QCOMPARE(layerOf(onA), std::string("USER_B"));
+        QCOMPARE(layerOf(onB), std::string("USER_A"));
+
+        // 2. Delete the (empty) USER_C row and rename USER_A onto "USER_C".
+        editLayers([&](QTableWidget* table) {
+            const int c = rowOf(table, QStringLiteral("USER_C"));
+            if (c < 0) return;
+            table->removeRow(c);
+            const int a = rowOf(table, QStringLiteral("USER_A"));
+            if (a < 0) return;
+            table->item(a, 0)->setText(QStringLiteral("USER_C"));
+        });
+        QVERIFY2(window.lastError().isEmpty(), qPrintable(window.lastError()));
+        QCOMPARE(layerWidth("USER_C"), 0.75);
+        QCOMPARE(layerWidth("USER_A"), -1.0);
+        QCOMPARE(layerOf(onB), std::string("USER_C"));
+        for (const auto& l : window.projectService().currentProject().layers) {
+            QVERIFY2(l.name.rfind("~rename~", 0) != 0, l.name.c_str());
+        }
+    }
+
+    void deletingTapeFeedJunctionNeedsTheTapeInTheSelection() {
+        for (const bool junctionFirst : {true, false}) {
+            irrigation::ui::MainWindow window;
+            auto* vp = window.planViewport();
+            irrigation::core::EntityId junction = irrigation::core::kInvalidEntityId;
+            irrigation::core::EntityId tapeId = irrigation::core::kInvalidEntityId;
+            QVERIFY(mutableService(window).applyMutation("Add tape", [&](irrigation::core::Project& p) {
+                irrigation::core::HydraulicJunctionEntity j;
+                j.position = {0.0, 0.0};
+                junction = p.addEntity(j);
+                irrigation::core::TapeEntity t;
+                t.startNodeId = junction;
+                t.vertices = {{0.0, 0.0}, {20.0, 0.0}};
+                tapeId = p.addEntity(t);
+                return irrigation::core::Status::success();
+            }).ok());
+            const auto& proj = window.projectService().currentProject();
+
+            // The junction alone: refused, nothing deleted, tape still fed.
+            vp->selectEntities({junction});
+            QVERIFY(!vp->deleteSelectedEntities());
+            QVERIFY(proj.findEntity(junction) != nullptr);
+            QVERIFY(proj.findEntity(tapeId) != nullptr);
+            QVERIFY2(vp->lastLayoutError().contains(QStringLiteral("feeds tape")),
+                     qPrintable(vp->lastLayoutError()));
+
+            // Junction and tape together (either order): both go.
+            vp->selectEntities(junctionFirst
+                                   ? std::vector<irrigation::core::EntityId>{junction, tapeId}
+                                   : std::vector<irrigation::core::EntityId>{tapeId, junction});
+            QVERIFY2(vp->deleteSelectedEntities(), qPrintable(vp->lastLayoutError()));
+            QVERIFY(proj.findEntity(junction) == nullptr);
+            QVERIFY(proj.findEntity(tapeId) == nullptr);
+        }
+    }
+
+    void validationExceptionIsReportedAsError() {
+        auto inner = std::make_unique<ThrowingProjectService>();
+        auto* raw = inner.get();
+        irrigation::ui::MainWindow window(std::move(inner));
+        raw->throwOnValidate = true;
+        const auto report = window.projectService().validateCurrentProject();
+        QVERIFY(report.hasErrors());
+        QCOMPARE(report.diagnostics.size(), std::size_t{1});
+        QVERIFY2(report.diagnostics.front().message.find("simulated validate failure") !=
+                     std::string::npos,
+                 report.diagnostics.front().message.c_str());
     }
 
     void dimensionLabelsUseProjectUnitsAndSettings() {

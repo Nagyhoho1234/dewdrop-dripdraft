@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 
 #include <QDialog>
@@ -167,6 +168,10 @@ public:
 
     void refreshAll();
     void setCurrentViewBounds(const irrigation::core::BoundingBox2D& bounds);
+    // Live view source for "Save Current View" (the view can change while the
+    // dialog is open, e.g. after "Restore View"). Takes precedence over the
+    // bounds passed at construction / setCurrentViewBounds().
+    void setCurrentViewBoundsProvider(std::function<irrigation::core::BoundingBox2D()> provider);
 
 signals:
     void layersModified();
@@ -198,6 +203,7 @@ private:
     std::unique_ptr<irrigation::core::IGeometryEditor> geometryEditor_;
     std::unique_ptr<irrigation::core::IProjectValidator> validator_;
     irrigation::core::BoundingBox2D currentViewBounds_;
+    std::function<irrigation::core::BoundingBox2D()> currentViewBoundsProvider_;
 
     QTabWidget* tabs_ = nullptr;
 

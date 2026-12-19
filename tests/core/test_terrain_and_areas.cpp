@@ -1351,3 +1351,292 @@ TEST_CASE("WP2 interpolateProjectNodeElevations reports no TIN diagnostics for a
     // Spot at x=2 (i=1, odd) has z = 1; 1 mm inside the hull the value is ~1.
     CHECK_NEAR(*jAfter.elevationM, 1.0, 0.01);
 }
+
+// ---------------------------------------------------------------------------
+// R7 (final review 2026-12-19): constraint recovery robustness, TIN diagnostics on
+// every public path, Fixed-head arc consistency, fallback insertion coverage.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+void addContourAt(Project& proj, std::vector<Point2D> vertices, double z) {
+    ContourEntity c;
+    c.vertices = std::move(vertices);
+    c.heightM = z;
+    proj.addEntity(std::move(c));
+}
+
+bool hasConstraintEdgeBetween(const TerrainTriangulationSnapshot& snap, const Point2D& p, const Point2D& q) {
+    const auto findVertex = [&](const Point2D& pt) {
+        for (std::size_t i = 0; i < snap.vertices.size(); ++i) {
+            if (snap.vertices[i].x == pt.x && snap.vertices[i].y == pt.y) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    };
+    const int a = findVertex(p);
+    const int b = findVertex(q);
+    if (a < 0 || b < 0) {
+        return false;
+    }
+    for (const auto& [u, v] : snap.constraintEdges) {
+        if ((u == a && v == b) || (u == b && v == a)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("R7 crossing contours in a sub-centimetre window are split at the crossing and both kept") {
+    for (const auto& origin : {Point2D{0.0, 0.0}, Point2D{650000.0, 5250000.0}}) {
+        const double ox = origin.x;
+        const double oy = origin.y;
+        auto proj = Project::createNew(UnitPreset::Metric);
+        // 1 mm horizontal contour (z = 1) crossed by a 0.503 mm vertical contour (z = 2)
+        // whose lower end is only 3 um below it.
+        addContourAt(proj, {{ox, oy}, {ox + 0.001, oy}}, 1.0);
+        addContourAt(proj, {{ox + 0.0005, oy - 3e-6}, {ox + 0.0005, oy + 0.0005}}, 2.0);
+        addSpotHeightAt(proj, ox + 1.0, oy + 1.0, 0.0);
+        addSpotHeightAt(proj, ox - 1.0, oy + 1.0, 0.0);
+        addSpotHeightAt(proj, ox, oy - 1.0, 0.0);
+
+        const auto snap = buildTerrainTriangulationSnapshot(proj);
+        // 7 input points + the crossing (x0 + 0.5 mm, y0); 4 constraint pieces.
+        requireCompleteDelaunay(snap, 8);
+        CHECK_EQ(snap.constraintEdges.size(), std::size_t{4});
+        int crossing = -1;
+        for (std::size_t i = 0; i < snap.vertices.size(); ++i) {
+            if (std::fabs(snap.vertices[i].x - (ox + 0.0005)) < 1e-9 && std::fabs(snap.vertices[i].y - oy) < 1e-9) {
+                crossing = static_cast<int>(i);
+            }
+        }
+        REQUIRE(crossing >= 0);
+        // METHODS §5.2 rule 2: the crossing carries the mean of both contour heights.
+        CHECK_NEAR(snap.vertices[static_cast<std::size_t>(crossing)].z, 1.5, 1e-12);
+    }
+}
+
+TEST_CASE("R7 1000 m breakline with exactly collinear points within 10 um of its ends is fully recovered") {
+    for (const auto& origin : {Point2D{0.0, 0.0}, Point2D{650000.0, 5250000.0}}) {
+        const double ox = origin.x;
+        const double oy = origin.y;
+        auto proj = Project::createNew(UnitPreset::Metric);
+        addContourAt(proj, {{ox, oy}, {ox + 1000.0, oy}}, 1.0);
+        // On the breakline (same y), 5 um from the start and 10 um from the end:
+        // above the 1 um merge tolerance, so both are kept as their own vertices.
+        addSpotHeightAt(proj, ox + 5e-6, oy, 7.0);
+        addSpotHeightAt(proj, ox + 1000.0 - 1e-5, oy, 8.0);
+        addSpotHeightAt(proj, ox + 500.0, oy + 300.0, 0.0);
+        addSpotHeightAt(proj, ox + 500.0, oy - 300.0, 0.0);
+
+        const auto snap = buildTerrainTriangulationSnapshot(proj);
+        requireCompleteDelaunay(snap, 6);
+        // The breakline is split into start-spot, spot-spot and spot-end pieces.
+        CHECK_EQ(snap.constraintEdges.size(), std::size_t{3});
+        CHECK(hasConstraintEdgeBetween(snap, {ox, oy}, {ox + 5e-6, oy}));
+        CHECK(hasConstraintEdgeBetween(snap, {ox + 5e-6, oy}, {ox + 1000.0 - 1e-5, oy}));
+        CHECK(hasConstraintEdgeBetween(snap, {ox + 1000.0 - 1e-5, oy}, {ox + 1000.0, oy}));
+    }
+}
+
+TEST_CASE("R7 Fixed head rotated for a catalog arc carries that arc in arcDeg and includedAngleDeg (§8.3)") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto areaEngine = createIrrigationAreaEngine();
+    proj.catalog.outlets.push_back(makeOutletCatalog("FIX90", OutletArcType::Fixed, 90.0));
+
+    IrrigationAreaEntity area;
+    area.vertices = makeRect(0.0, 0.0, 20.0, 20.0);
+    REQUIRE(areaEngine->addIrrigationArea(proj, area, false).ok());
+
+    // Entity still carries a stale full-circle arc; the catalog nozzle is a fixed 90 deg.
+    OutletEntity out;
+    out.position = {0.0, 0.0};
+    out.catalogOutletId = "FIX90";
+    out.arcDeg = 360.0;
+    out.flowLh = 200.0;
+    out.radiusM = 5.0;
+    out.orientationDeg = 180.0;
+    WettedRadiusArc wr;
+    wr.radiusM = 5.0;
+    wr.startAngleDeg = 180.0;
+    wr.includedAngleDeg = 360.0;
+    out.wettedRadius = wr;
+    const EntityId outId = proj.addEntity(out);
+
+    // SW corner: inside sector [0, 90] deg, bisector 45 deg -> the 90 deg arc starts at 0.
+    CHECK(areaEngine->alignSingleOutletToEnclosingArea(proj, outId));
+    const auto& after = std::get<OutletEntity>(*proj.findEntity(outId));
+    REQUIRE(after.wettedRadius.has_value());
+    CHECK_NEAR(after.wettedRadius->startAngleDeg, 0.0, 1e-6);
+    CHECK_NEAR(after.orientationDeg, 0.0, 1e-6);
+    CHECK_NEAR(after.wettedRadius->includedAngleDeg, 90.0, 1e-9);
+    CHECK_NEAR(after.arcDeg, 90.0, 1e-9);
+    // Q is a property of the fixed nozzle and stays; intensity follows the 90 deg sector:
+    // 200 L/h / (pi * 5^2 / 4) m2 = 10.18592 mm/h.
+    CHECK_NEAR(after.flowLh, 200.0, 1e-9);
+    CHECK_NEAR(after.intensityMmh, 800.0 / (std::numbers::pi * 25.0), 1e-9);
+}
+
+namespace {
+
+// Two contours crossing at (5, 5) with no vertex there, inside a ring of spot heights.
+void buildCrossingDiagonals(Project& proj) {
+    addContourAt(proj, {{0.0, 0.0}, {10.0, 10.0}}, 1.0);
+    addContourAt(proj, {{0.0, 10.0}, {10.0, 0.0}}, 2.0);
+    addSpotHeightAt(proj, 5.0, -3.0, 0.0);
+    addSpotHeightAt(proj, 5.0, 13.0, 0.0);
+    addSpotHeightAt(proj, -3.0, 5.0, 0.0);
+    addSpotHeightAt(proj, 13.0, 5.0, 0.0);
+}
+
+bool isMeshEdge(const TerrainTriangulationSnapshot& snap, int a, int b) {
+    for (const auto& t : snap.triangles) {
+        for (std::size_t k = 0; k < 3; ++k) {
+            const int u = t[k];
+            const int v = t[(k + 1) % 3];
+            if ((u == a && v == b) || (u == b && v == a)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+int countRule(const std::vector<Diagnostic>& diags, const std::string& ruleId) {
+    return static_cast<int>(std::count_if(diags.begin(), diags.end(),
+                                          [&](const Diagnostic& d) { return d.ruleId == ruleId; }));
+}
+
+}  // namespace
+
+TEST_CASE("R7 constraint recovery never flips out an already recovered constraint") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    buildCrossingDiagonals(proj);
+    // Without splitting at the crossing the two diagonals cannot both be mesh edges.
+    TerrainTinTestOptions opts;
+    opts.skipConstraintSplitting = true;
+    const auto snap = buildTerrainTriangulationSnapshot(proj, opts);
+    REQUIRE(snap.constraintEdges.size() == 2);
+    CHECK(snap.uninsertedVertices.empty());
+    CHECK_EQ(snap.unrecoveredConstraintEdges.size(), std::size_t{1});
+    CHECK_EQ(countRule(snap.diagnostics, "TIN-CONSTRAINT-NOT-RECOVERED"), 1);
+    // Every constraint is either a mesh edge or reported - never silently lost.
+    int present = 0;
+    for (const auto& [a, b] : snap.constraintEdges) {
+        bool reported = false;
+        for (const auto& [ua, ub] : snap.unrecoveredConstraintEdges) {
+            reported = reported || (std::min(a, b) == std::min(ua, ub) && std::max(a, b) == std::max(ua, ub));
+        }
+        const bool inMesh = isMeshEdge(snap, a, b);
+        CHECK(inMesh != reported);
+        present += inMesh ? 1 : 0;
+    }
+    CHECK_EQ(present, 1);
+    const auto r = checkTriangulation(snap);
+    CHECK_EQ(r.verticesMissing, 0);
+    CHECK_EQ(r.nonCcwTriangles, 0);
+    CHECK_NEAR(r.areaSum, r.hullArea, 1e-9 * r.hullArea);
+
+    // The production path splits both diagonals at (5, 5) and keeps all four pieces.
+    const auto split = buildTerrainTriangulationSnapshot(proj);
+    requireCompleteDelaunay(split, 9);
+    CHECK_EQ(split.constraintEdges.size(), std::size_t{4});
+}
+
+TEST_CASE("R7 TIN diagnostics are returned by every public path that builds the TIN") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    buildCrossingDiagonals(proj);
+    HydraulicJunctionEntity j1;
+    j1.position = {4.0, 2.0};
+    const EntityId j1Id = proj.addEntity(j1);
+    HydraulicJunctionEntity j2;
+    j2.position = {6.0, 2.0};
+    const EntityId j2Id = proj.addEntity(j2);
+    PipeEntity pipe;
+    pipe.startNodeId = j1Id;
+    pipe.endNodeId = j2Id;
+    const EntityId pipeId = proj.addEntity(pipe);
+
+    TerrainTinTestOptions opts;
+    opts.skipConstraintSplitting = true;  // leaves one crossing diagonal unrecoverable
+    const auto faulty = createTerrainEngineForTesting(opts);
+    const std::string rule = "TIN-CONSTRAINT-NOT-RECOVERED";
+
+    // computePipeLength3D on fresh junctions (no cached elevation) builds the TIN.
+    const auto len = faulty->computePipeLength3D(proj, pipeId);
+    REQUIRE(len.ok());
+    CHECK_EQ(countRule(len.diagnostics, rule), 1);
+
+    const auto sample = faulty->sampleElevation(proj, {5.0, 1.0});
+    REQUIRE(sample.elevationM.has_value());
+    CHECK_EQ(countRule(sample.triangulationDiagnostics, rule), 1);
+
+    CHECK_EQ(countRule(buildTerrainTriangulationSnapshot(proj, opts).diagnostics, rule), 1);
+
+    auto projCopy = proj;
+    const auto summary = faulty->interpolateProjectNodeElevations(projCopy);
+    CHECK_EQ(countRule(summary.diagnostics, rule), 1);
+
+    // The production engine splits the crossing: no triangulation diagnostics anywhere.
+    const auto terrain = createTerrainEngine();
+    CHECK(terrain->sampleElevation(proj, {5.0, 1.0}).triangulationDiagnostics.empty());
+    const auto lenOk = terrain->computePipeLength3D(proj, pipeId);
+    REQUIRE(lenOk.ok());
+    CHECK(lenOk.diagnostics.empty());
+}
+
+TEST_CASE("R7 fallback insertion path (forced) yields the same complete constrained Delaunay TIN") {
+    for (const auto& origin : {Point2D{0.0, 0.0}, Point2D{650000.0, 5250000.0}}) {
+        auto proj = Project::createNew(UnitPreset::Metric);
+        std::size_t count = 0;
+        std::uint64_t rng = 0x9E3779B97F4A7C15ULL;
+        auto uniform = [&rng]() {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            return static_cast<double>(rng >> 11) * (1.0 / 9007199254740992.0);
+        };
+        for (int i = 0; i < 400; ++i) {
+            addSpotHeightAt(proj, origin.x + 500.0 * uniform(), origin.y + 500.0 * uniform(), 10.0 * uniform());
+            ++count;
+        }
+        // Exact grid (cocircular quads), a collinear hull row and points exactly on hull edges.
+        for (int gx = 0; gx < 8; ++gx) {
+            for (int gy = 0; gy < 8; ++gy) {
+                addSpotHeightAt(proj, origin.x + 100.0 + 2.0 * gx, origin.y + 100.0 + 2.0 * gy, 3.0);
+                ++count;
+            }
+        }
+        for (int i = 0; i <= 50; ++i) {
+            addSpotHeightAt(proj, origin.x - 10.0 + 10.4 * i, origin.y - 10.0, 1.0);
+            ++count;
+        }
+        addSpotHeightAt(proj, origin.x - 10.0, origin.y + 510.0, 0.0);
+        addSpotHeightAt(proj, origin.x + 510.0, origin.y + 510.0, 0.0);
+        count += 2;
+        // A constrained contour (8 vertices, 7 segments) crossing the cloud.
+        std::vector<Point2D> contour;
+        for (int k = 0; k < 8; ++k) {
+            contour.push_back({origin.x + 20.0 + 60.0 * k, origin.y + 250.0 + 40.0 * std::sin(0.9 * k)});
+        }
+        addContourAt(proj, contour, 5.0);
+        count += 8;
+
+        TerrainTinTestOptions opts;
+        opts.forceFallbackInsertion = true;
+        const auto forced = buildTerrainTriangulationSnapshot(proj, opts);
+        // Every vertex except the initial triangle goes through the fallback.
+        CHECK_EQ(forced.fallbackInsertionCount, static_cast<int>(count) - 3);
+        requireCompleteDelaunay(forced, count);
+        CHECK_EQ(forced.constraintEdges.size(), std::size_t{7});
+
+        const auto normal = buildTerrainTriangulationSnapshot(proj);
+        CHECK_EQ(normal.fallbackInsertionCount, 0);
+        requireCompleteDelaunay(normal, count);
+        // Same vertex set and hull -> same triangle count (2n - 2 - h).
+        CHECK_EQ(forced.triangles.size(), normal.triangles.size());
+    }
+}

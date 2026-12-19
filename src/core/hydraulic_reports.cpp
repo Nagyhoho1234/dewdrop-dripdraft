@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "irrigation/contracts/hydraulics_models.hpp"
+#include "irrigation/contracts/number_format.hpp"
 #include "irrigation/contracts/terrain_areas.hpp"
 #include "irrigation/contracts/units.hpp"
 #include "utf8_text.hpp"
@@ -86,17 +87,39 @@ namespace {
 }
 
 [[nodiscard]] std::string formatFixed(double value, int decimals) {
-    if (!std::isfinite(value)) {
-        return "-";
+    // User-facing: uses the display (system) decimal separator.
+    return formatDisplayFixed(value, decimals);
+}
+
+// XML is a machine-readable interchange format: numbers always use '.'. Report cells
+// are built with the display separator, so undo that for numeric tokens (a run of
+// digits and one display separator between digits, bounded by non-alphanumerics).
+[[nodiscard]] std::string machineNumbers(const std::string& text) {
+    const char sep = displayNumberFormat().decimalSeparator;
+    if (sep == '.' || text.find(sep) == std::string::npos) {
+        return text;
     }
-    const double threshold = 0.5 * std::pow(10.0, -decimals);
-    if (std::fabs(value) < threshold) {
-        value = 0.0;
+    auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+    auto isAlnum = [&](char c) {
+        return isDigit(c) || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+    };
+    std::string out = text;
+    for (std::size_t i = 1; i + 1 < out.size(); ++i) {
+        if (out[i] != sep || !isDigit(out[i - 1]) || !isDigit(out[i + 1])) {
+            continue;
+        }
+        std::size_t b = i;
+        while (b > 0 && isDigit(out[b - 1])) --b;
+        std::size_t e = i + 1;
+        while (e < out.size() && isDigit(out[e])) ++e;
+        const bool leftOk = b == 0 || !isAlnum(out[b - 1]);
+        const bool rightOk = e == out.size() || !isAlnum(out[e]);
+        if (leftOk && rightOk) {
+            out[i] = '.';
+        }
+        i = e;
     }
-    std::ostringstream oss;
-    oss.imbue(std::locale::classic());
-    oss << std::fixed << std::setprecision(decimals) << value;
-    return oss.str();
+    return out;
 }
 
 [[nodiscard]] std::string formatRunTimeDdHhMm(const RunTimeDuration& duration) {
@@ -373,10 +396,10 @@ private:
     return out;
 }
 
-[[nodiscard]] std::string escapeCsvCell(const std::string& input) {
+[[nodiscard]] std::string escapeCsvCell(const std::string& input, char delimiter) {
     bool needsQuotes = false;
     for (char ch : input) {
-        if (ch == ',' || ch == '"' || ch == '\n' || ch == '\r') {
+        if (ch == delimiter || ch == '"' || ch == '\n' || ch == '\r') {
             needsQuotes = true;
             break;
         }
@@ -665,7 +688,7 @@ private:
     oss.imbue(std::locale::classic());
 
     auto formatCell = [&](const std::string& cell) {
-        return rfc4180 ? escapeCsvCell(cell) : sanitizeTsvCell(cell);
+        return rfc4180 ? escapeCsvCell(cell, delimiter) : sanitizeTsvCell(cell);
     };
 
     const bool multiSection = report.sections.size() > 1;
@@ -716,7 +739,7 @@ private:
             oss << "    <metadata>\n";
             for (const auto& [k, v] : section.metadata) {
                 oss << "      <entry key=\"" << escapeXml(k)
-                    << "\" value=\"" << escapeXml(v) << "\"/>\n";
+                    << "\" value=\"" << escapeXml(machineNumbers(v)) << "\"/>\n";
             }
             oss << "    </metadata>\n";
         }
@@ -733,7 +756,7 @@ private:
             for (std::size_t c = 0; c < section.columns.size(); ++c) {
                 const std::string val = (c < row.cells.size()) ? row.cells[c] : std::string{};
                 oss << "        <cell key=\"" << escapeXml(section.columns[c].key) << "\">"
-                    << escapeXml(val) << "</cell>\n";
+                    << escapeXml(machineNumbers(val)) << "</cell>\n";
             }
             oss << "      </row>\n";
         }
@@ -741,7 +764,7 @@ private:
         if (!section.notes.empty()) {
             oss << "    <notes>\n";
             for (const auto& note : section.notes) {
-                oss << "      <note>" << escapeXml(note) << "</note>\n";
+                oss << "      <note>" << escapeXml(machineNumbers(note)) << "</note>\n";
             }
             oss << "    </notes>\n";
         }
@@ -876,7 +899,8 @@ public:
             case ReportExportFormat::Rtf:
                 return formatRtf(report);
             case ReportExportFormat::Csv:
-                return formatDelimited(report, ',', true);
+                // Spreadsheet CSV: ";" when the display decimal separator is ",".
+                return formatDelimited(report, displayNumberFormat().listSeparator, true);
             case ReportExportFormat::Tsv:
                 return formatDelimited(report, '\t', false);
             case ReportExportFormat::Xml:

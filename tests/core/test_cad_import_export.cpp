@@ -1,6 +1,10 @@
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <locale>
 #include <string>
 #include <vector>
@@ -907,5 +911,593 @@ TEST_CASE("CAD export overwrites existing DXF and DWG atomically with no stray t
     }
     CHECK_EQ(count, 2);
 
+    cleanupDir(dir);
+}
+
+// ============================================================================
+// WP4 regression tests (code review 2026-12-19)
+// ============================================================================
+
+namespace {
+
+bool hasDiag(const std::vector<Diagnostic>& diags, const std::string& ruleId) {
+    for (const auto& d : diags) {
+        if (d.ruleId == ruleId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string leU32(std::uint32_t v) {
+    std::string s(4, '\0');
+    for (int i = 0; i < 4; ++i) s[static_cast<std::size_t>(i)] = static_cast<char>((v >> (8 * i)) & 0xFF);
+    return s;
+}
+std::string leU16(std::uint16_t v) {
+    std::string s(2, '\0');
+    s[0] = static_cast<char>(v & 0xFF);
+    s[1] = static_cast<char>((v >> 8) & 0xFF);
+    return s;
+}
+std::string beI32(std::int32_t v) {
+    std::string s(4, '\0');
+    for (int i = 0; i < 4; ++i) s[static_cast<std::size_t>(i)] = static_cast<char>((v >> (8 * (3 - i))) & 0xFF);
+    return s;
+}
+std::string leF64(double d) {
+    std::uint64_t u = 0;
+    std::memcpy(&u, &d, 8);
+    std::string s(8, '\0');
+    for (int i = 0; i < 8; ++i) s[static_cast<std::size_t>(i)] = static_cast<char>((u >> (8 * i)) & 0xFF);
+    return s;
+}
+
+// Minimal 2D point shapefile (shape type 1) with the given points.
+std::string makePointShp(const std::vector<Point2D>& pts) {
+    std::string body;
+    int recNo = 1;
+    for (const auto& p : pts) {
+        body += beI32(recNo++);
+        body += beI32(10);  // content length in words (20 bytes)
+        body += leU32(1);
+        body += leF64(p.x);
+        body += leF64(p.y);
+    }
+    std::string h;
+    h += beI32(9994);
+    h += std::string(20, '\0');
+    h += beI32(static_cast<std::int32_t>((100 + body.size()) / 2));
+    h += leU32(1000);
+    h += leU32(1);
+    for (int i = 0; i < 8; ++i) h += leF64(0.0);
+    return h + body;
+}
+
+// DBF header with `fieldCount` fields of length `fieldLen` and a (claimed) record layout.
+std::string makeDbfHeader(std::uint32_t claimedRecords, std::size_t fieldCount,
+                          std::uint8_t fieldLen, std::uint16_t recordSize) {
+    const std::uint16_t headerSize = static_cast<std::uint16_t>(32 + fieldCount * 32 + 1);
+    std::string h;
+    h.push_back(0x03);
+    h += std::string(3, '\0');
+    h += leU32(claimedRecords);
+    h += leU16(headerSize);
+    h += leU16(recordSize);
+    h += std::string(20, '\0');
+    for (std::size_t i = 0; i < fieldCount; ++i) {
+        std::string name = "F" + std::to_string(i);
+        name.resize(11, '\0');
+        h += name;
+        h.push_back('C');
+        h += std::string(4, '\0');
+        h.push_back(static_cast<char>(fieldLen));
+        h.push_back('\0');
+        h += std::string(14, '\0');
+    }
+    h.push_back(0x0D);
+    return h;
+}
+
+std::string dxfDoc(const std::string& entities) {
+    return "0\nSECTION\n2\nENTITIES\n" + entities + "0\nENDSEC\n0\nEOF\n";
+}
+
+bool isValidUtf8Independent(const std::string& s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        std::size_t n = 0;
+        if (c < 0x80) n = 1;
+        else if ((c & 0xE0) == 0xC0 && c >= 0xC2) n = 2;
+        else if ((c & 0xF0) == 0xE0) n = 3;
+        else if ((c & 0xF8) == 0xF0 && c <= 0xF4) n = 4;
+        else return false;
+        if (i + n > s.size()) return false;
+        for (std::size_t k = 1; k < n; ++k) {
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        }
+        i += n;
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("WP4: hostile DBF (zero-length fields, huge record counts) yields a diagnostic, no allocation blow-up") {
+    const auto dir = makeTempDir("irr_cad_hostile_dbf");
+    auto engine = createCadImportExportEngine();
+
+    // Case 1: 2046 zero-length fields, header claims 40,000 records, record size 1.
+    {
+        const auto shp = dir / "evil1.shp";
+        writeTextFile(shp, makePointShp({{1.0, 2.0}, {3.0, 4.0}}));
+        std::string dbf = makeDbfHeader(40000, 2046, 0, 1);
+        dbf += std::string(40000, ' ');
+        writeTextFile(dir / "evil1.dbf", dbf);
+        Project p = Project::createNew();
+        const auto r = engine->importVectorFile(p, shp);
+        REQUIRE(r.ok());
+        CHECK(hasDiag(r.value->diagnostics, "IMPORT-DBF"));
+        CHECK_EQ(r.value->entitiesImported, 2);  // geometry still imported
+    }
+    // Case 2: fields wider than the record, record count 0xFFFFFFFF.
+    {
+        const auto shp = dir / "evil2.shp";
+        writeTextFile(shp, makePointShp({{1.0, 2.0}}));
+        std::string dbf = makeDbfHeader(0xFFFFFFFFu, 200, 255, 10);
+        writeTextFile(dir / "evil2.dbf", dbf);
+        Project p = Project::createNew();
+        const auto r = engine->importVectorFile(p, shp);
+        REQUIRE(r.ok());
+        CHECK(hasDiag(r.value->diagnostics, "IMPORT-DBF"));
+    }
+    // Case 3: structurally valid header, but the record count claims far more than the file holds.
+    {
+        const auto shp = dir / "evil3.shp";
+        writeTextFile(shp, makePointShp({{1.0, 2.0}}));
+        std::string dbf = makeDbfHeader(0xFFFFFFFFu, 1, 5, 6);
+        dbf += " ABCDE";
+        writeTextFile(dir / "evil3.dbf", dbf);
+        Project p = Project::createNew();
+        ImportExportSettings st;
+        st.labelAttributeField = "F0";
+        const auto r = engine->importVectorFile(p, shp, st);
+        REQUIRE(r.ok());
+        CHECK_EQ(r.value->entitiesImported, 1);
+        const auto* g = std::get_if<GeometricPrimitiveEntity>(p.findEntity(r.value->createdEntityIds.front()));
+        REQUIRE(g != nullptr);
+        CHECK(g->text == "ABCDE");
+    }
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP4: raster path with non-ASCII folder is stored as valid UTF-8") {
+    const auto dir = makeTempDir("irr_cad_raster_utf8");
+    const std::string folderUtf8 = "\xC3\xA1rv\xC3\xADzt\xC5\xB1r\xC5\x91";  // "árvíztűrő"
+    const std::filesystem::path imgDir = dir / std::filesystem::path(std::u8string(
+        reinterpret_cast<const char8_t*>(folderUtf8.data()), folderUtf8.size()));
+    std::filesystem::create_directories(imgDir);
+    const auto img = imgDir / "aerial.png";
+    writeTextFile(img, "x");
+
+    auto engine = createCadImportExportEngine();
+    Project proj = Project::createNew();
+
+    const auto abs = engine->importRasterImage(proj, img);
+    REQUIRE(abs.ok());
+    const auto* a = std::get_if<RasterImageEntity>(proj.findEntity(*abs.value));
+    REQUIRE(a != nullptr);
+    CHECK(isValidUtf8Independent(a->filePath));
+    const std::string tail = "/" + folderUtf8 + "/aerial.png";
+    CHECK(a->filePath.size() > tail.size() &&
+          a->filePath.compare(a->filePath.size() - tail.size(), tail.size(), tail) == 0);
+
+    RasterImportOptions rel;
+    rel.relativePath = true;
+    rel.projectFilePath = dir / "site.irrproj";
+    const auto relRes = engine->importRasterImage(proj, img, rel);
+    REQUIRE(relRes.ok());
+    const auto* r = std::get_if<RasterImageEntity>(proj.findEntity(*relRes.value));
+    REQUIRE(r != nullptr);
+    CHECK(r->filePath == folderUtf8 + "/aerial.png");
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP4: SHP export with lines AND points keeps the points (separate _points bundle)") {
+    const auto dir = makeTempDir("irr_cad_shp_mixed");
+    Project src = Project::createNew();
+    ContourEntity c;
+    c.heightM = 10.0;
+    c.vertices = {{0.0, 0.0}, {10.0, 0.0}};
+    src.addEntity(c);
+    SpotHeightEntity sh;
+    sh.position = {5.0, 6.0};
+    sh.heightM = 7.5;
+    src.addEntity(sh);
+
+    auto engine = createCadImportExportEngine();
+    VectorExportOptions eo;
+    eo.format = VectorFileFormat::Shp;
+    REQUIRE(engine->exportVectorFile(src, dir / "plan.shp", eo).ok());
+    CHECK(std::filesystem::exists(dir / "plan.shp"));
+    CHECK(std::filesystem::exists(dir / "plan_points.shp"));
+    CHECK(std::filesystem::exists(dir / "plan_points.dbf"));
+
+    ImportExportSettings is;
+    is.importAsContours = true;
+    Project a = Project::createNew();
+    const auto ra = engine->importVectorFile(a, dir / "plan.shp", is);
+    REQUIRE(ra.ok());
+    CHECK_EQ(ra.value->contoursCreated, 1);
+    Project b = Project::createNew();
+    const auto rb = engine->importVectorFile(b, dir / "plan_points.shp", is);
+    REQUIRE(rb.ok());
+    CHECK_EQ(rb.value->spotHeightsCreated, 1);
+    const auto* s = std::get_if<SpotHeightEntity>(b.findEntity(rb.value->createdEntityIds.front()));
+    REQUIRE(s != nullptr);
+    CHECK_NEAR(s->position.x, 5.0, 1e-9);
+    CHECK_NEAR(s->position.y, 6.0, 1e-9);
+    CHECK_NEAR(s->heightM, 7.5, 1e-3);
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP4: lat/lon across the equator stays continuous; out-of-range latitude is rejected") {
+    const auto dir = makeTempDir("irr_cad_latlon");
+    auto engine = createCadImportExportEngine();
+    ImportExportSettings st;
+    st.isGeographicLatLon = true;
+
+    // lon lat z : 0.001 deg north, then 0.001 deg south of the equator (central meridian of zone 31).
+    writeTextFile(dir / "eq.xyz", "3.0 0.001 10\n3.0 -0.001 11\n");
+    Project p = Project::createNew();
+    const auto r = engine->importVectorFile(p, dir / "eq.xyz", st);
+    REQUIRE(r.ok());
+    REQUIRE((r.value->createdEntityIds.size()) == (static_cast<std::size_t>(2)));
+    const auto* s0 = std::get_if<SpotHeightEntity>(p.findEntity(r.value->createdEntityIds[0]));
+    const auto* s1 = std::get_if<SpotHeightEntity>(p.findEntity(r.value->createdEntityIds[1]));
+    REQUIRE(s0 != nullptr);
+    REQUIRE(s1 != nullptr);
+    // 0.002 deg of latitude at the equator is ~221 m (110.57 km/deg), NOT ~10,000 km.
+    CHECK_NEAR(s0->position.y - s1->position.y, 221.0, 1.5);
+    CHECK_NEAR(s0->position.x, 500000.0, 1e-3);
+
+    // Latitude 95 is invalid: that point is dropped with a diagnostic, nothing non-finite survives.
+    writeTextFile(dir / "bad.xyz", "3.0 95.0 10\n3.0 10.0 5\n");
+    Project q = Project::createNew();
+    const auto rq = engine->importVectorFile(q, dir / "bad.xyz", st);
+    REQUIRE(rq.ok());
+    CHECK_EQ(rq.value->entitiesImported, 1);
+    CHECK(hasDiag(rq.value->diagnostics, "IMPORT-NONFINITE"));
+    for (const EntityId id : rq.value->createdEntityIds) {
+        const auto* s = std::get_if<SpotHeightEntity>(q.findEntity(id));
+        REQUIRE(s != nullptr);
+        CHECK(std::isfinite(s->position.x) && std::isfinite(s->position.y));
+    }
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP4: MIF/MID attributes stay aligned with Delimiter clause, quotes and unsupported objects") {
+    const auto dir = makeTempDir("irr_cad_mif_align");
+    writeTextFile(dir / "a.mif",
+        "Version 300\n"
+        "Charset \"Neutral\"\n"
+        "Delimiter \";\"\n"
+        "CoordSys NonEarth Units \"m\"\n"
+        "Columns 2\n"
+        "  LAYER Char(20)\n"
+        "  LABEL Char(40)\n"
+        "Data\n"
+        "Text \"hello\"\n"
+        "  1 1 2 2\n"
+        "Point 10 20\n"
+        "    Symbol (35,0,12)\n"
+        "Arc 0 0 4 4\n"
+        "  0 90\n"
+        "Line 0 0 5 5\n"
+        "Region 1\n"
+        "  3\n"
+        "0 0\n"
+        "1 0\n"
+        "1 1\n");
+    writeTextFile(dir / "a.mid",
+        "\"TXT\";\"text row\"\n"
+        "\"PTS\";\"a;b \"\"q\"\"\"\n"
+        "\"ARCL\";\"arc row\"\n"
+        "\"LNS\";\"line row\"\n"
+        "\"REG\";\"region row\"\n");
+    auto engine = createCadImportExportEngine();
+    Project p = Project::createNew();
+    const auto r = engine->importVectorFile(p, dir / "a.mif");
+    REQUIRE(r.ok());
+    CHECK_EQ(r.value->entitiesImported, 3);
+    CHECK(hasDiag(r.value->diagnostics, "IMPORT-MIF-UNSUPPORTED"));
+    bool pt = false, ln = false, rg = false;
+    for (const EntityId id : r.value->createdEntityIds) {
+        const auto* g = std::get_if<GeometricPrimitiveEntity>(p.findEntity(id));
+        REQUIRE(g != nullptr);
+        if (g->kind == GeometricPrimitiveKind::Point) {
+            pt = true;
+            CHECK(g->base.layer == "PTS");
+            CHECK(g->text == "a;b \"q\"");
+        } else if (g->kind == GeometricPrimitiveKind::SingleLine) {
+            ln = true;
+            CHECK(g->base.layer == "LNS");
+            CHECK(g->text == "line row");
+        } else if (g->kind == GeometricPrimitiveKind::Polygon) {
+            rg = true;
+            CHECK(g->base.layer == "REG");
+        }
+    }
+    CHECK(pt);
+    CHECK(ln);
+    CHECK(rg);
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP4: exporters escape text (DXF layer/text, CSV label, MIF Text/MID)") {
+    const auto dir = makeTempDir("irr_cad_escape");
+    auto engine = createCadImportExportEngine();
+    Project src = Project::createNew();
+    GeometricPrimitiveEntity t;
+    t.base.layer = "L:1<x>";
+    t.kind = GeometricPrimitiveKind::Text;
+    t.points = {{1.0, 2.0}};
+    t.text = "a\nb\"c";
+    src.addEntity(t);
+    GeometricPrimitiveEntity pt;
+    pt.base.layer = "P";
+    pt.kind = GeometricPrimitiveKind::Point;
+    pt.points = {{3.0, 4.0}};
+    pt.text = "after";
+    src.addEntity(pt);
+
+    // DXF: newline must not split the TEXT value; reserved layer characters are replaced.
+    VectorExportOptions eo;
+    eo.format = VectorFileFormat::Dxf;
+    REQUIRE(engine->exportVectorFile(src, dir / "t.dxf", eo).ok());
+    Project back = Project::createNew();
+    const auto rd = engine->importVectorFile(back, dir / "t.dxf");
+    REQUIRE(rd.ok());
+    CHECK_EQ(rd.value->entitiesImported, 2);
+    bool sawText = false;
+    for (const EntityId id : rd.value->createdEntityIds) {
+        const auto* g = std::get_if<GeometricPrimitiveEntity>(back.findEntity(id));
+        REQUIRE(g != nullptr);
+        if (g->kind == GeometricPrimitiveKind::Text) {
+            sawText = true;
+            CHECK(g->text == "a b\"c");
+            CHECK(g->base.layer == "L_1_x_");
+        }
+    }
+    CHECK(sawText);
+
+    // CSV: label with comma/quote/newline stays one properly quoted record.
+    SpotHeightEntity sh;
+    sh.position = {1.0, 2.0};
+    sh.heightM = 3.0;
+    sh.base.userAttributes = "x,\"y\"\nz";
+    Project csvSrc = Project::createNew();
+    csvSrc.addEntity(sh);
+    eo.format = VectorFileFormat::Csv;
+    REQUIRE(engine->exportVectorFile(csvSrc, dir / "t.csv", eo).ok());
+    Project csvBack = Project::createNew();
+    const auto rc = engine->importVectorFile(csvBack, dir / "t.csv");
+    REQUIRE(rc.ok());
+    REQUIRE((rc.value->spotHeightsCreated) == (1));
+    const auto* s = std::get_if<SpotHeightEntity>(csvBack.findEntity(rc.value->createdEntityIds.front()));
+    REQUIRE(s != nullptr);
+    CHECK(s->base.userAttributes == "x,\"y\" z");
+
+    // MIF: Text string is quoted/escaped; attributes of the following Point stay aligned.
+    eo.format = VectorFileFormat::Mif;
+    REQUIRE(engine->exportVectorFile(src, dir / "t.mif", eo).ok());
+    std::ifstream mifIn(dir / "t.mif", std::ios::binary);
+    const std::string mifText((std::istreambuf_iterator<char>(mifIn)), std::istreambuf_iterator<char>());
+    CHECK(mifText.find("Text \"a\\nb\"\"c\"\n") != std::string::npos);
+    Project mifBack = Project::createNew();
+    const auto rm = engine->importVectorFile(mifBack, dir / "t.mif");
+    REQUIRE(rm.ok());
+    REQUIRE((rm.value->entitiesImported) == (1));
+    // (The exported MID carries an ELEV column, so the point comes back as a spot height.)
+    const auto* mp = std::get_if<SpotHeightEntity>(mifBack.findEntity(rm.value->createdEntityIds.front()));
+    REQUIRE(mp != nullptr);
+    CHECK(mp->base.layer == "P");
+    CHECK(mp->base.userAttributes == "after");
+    CHECK_NEAR(mp->position.x, 3.0, 1e-9);
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP4: DXF extrusion, bulges, finiteness and unterminated POLYLINE") {
+    const auto dir = makeTempDir("irr_cad_dxf_misc");
+    auto engine = createCadImportExportEngine();
+
+    // ARC with extrusion (0,0,-1): OCS center x=5 -> WCS x=-5; angles 0..90 -> 90..180.
+    writeTextFile(dir / "ext.dxf", dxfDoc(
+        "0\nARC\n8\nA\n10\n5\n20\n1\n30\n0\n40\n2\n50\n0\n51\n90\n210\n0\n220\n0\n230\n-1\n"));
+    Project p1 = Project::createNew();
+    const auto r1 = engine->importVectorFile(p1, dir / "ext.dxf");
+    REQUIRE(r1.ok());
+    REQUIRE((r1.value->entitiesImported) == (1));
+    const auto* arc = std::get_if<GeometricPrimitiveEntity>(p1.findEntity(r1.value->createdEntityIds.front()));
+    REQUIRE(arc != nullptr);
+    CHECK_NEAR(arc->points[0].x, -5.0, 1e-9);
+    CHECK_NEAR(arc->points[0].y, 1.0, 1e-9);
+    CHECK_NEAR(arc->startAngleDeg, 90.0, 1e-9);
+    CHECK_NEAR(arc->includedAngleDeg, 90.0, 1e-9);
+
+    // CIRCLE radius 0 is rejected with a diagnostic.
+    writeTextFile(dir / "circ.dxf", dxfDoc(
+        "0\nCIRCLE\n8\nA\n10\n1\n20\n1\n40\n0\n0\nCIRCLE\n8\nA\n10\n1\n20\n1\n40\n3\n"));
+    Project p2 = Project::createNew();
+    const auto r2 = engine->importVectorFile(p2, dir / "circ.dxf");
+    REQUIRE(r2.ok());
+    CHECK_EQ(r2.value->entitiesImported, 1);
+    CHECK(hasDiag(r2.value->diagnostics, "DXF-CIRCLE-INVALID"));
+
+    // LWPOLYLINE with bulge 1 from (0,0) to (2,0): CCW semicircle below the chord, centre (1,0), R=1.
+    writeTextFile(dir / "bulge.dxf", dxfDoc(
+        "0\nLWPOLYLINE\n8\nA\n90\n2\n70\n0\n10\n0\n20\n0\n42\n1\n10\n2\n20\n0\n"));
+    Project p3 = Project::createNew();
+    const auto r3 = engine->importVectorFile(p3, dir / "bulge.dxf");
+    REQUIRE(r3.ok());
+    const auto* pl = std::get_if<GeometricPrimitiveEntity>(p3.findEntity(r3.value->createdEntityIds.front()));
+    REQUIRE(pl != nullptr);
+    CHECK(pl->points.size() > 20);
+    double minY = 0.0;
+    for (const auto& q : pl->points) {
+        CHECK_NEAR(std::hypot(q.x - 1.0, q.y), 1.0, 1e-9);
+        minY = std::min(minY, q.y);
+    }
+    CHECK_NEAR(minY, -1.0, 1e-3);
+    CHECK_NEAR(pl->points.front().x, 0.0, 1e-12);
+    CHECK_NEAR(pl->points.back().x, 2.0, 1e-12);
+
+    // POLYLINE without SEQEND must not swallow the following LINE.
+    writeTextFile(dir / "noseq.dxf", dxfDoc(
+        "0\nPOLYLINE\n8\nA\n66\n1\n70\n0\n"
+        "0\nVERTEX\n8\nA\n10\n0\n20\n0\n"
+        "0\nVERTEX\n8\nA\n10\n1\n20\n0\n"
+        "0\nVERTEX\n8\nA\n10\n2\n20\n1\n"
+        "0\nLINE\n8\nB\n10\n10\n20\n10\n11\n20\n21\n10\n"));
+    Project p4 = Project::createNew();
+    const auto r4 = engine->importVectorFile(p4, dir / "noseq.dxf");
+    REQUIRE(r4.ok());
+    REQUIRE((r4.value->entitiesImported) == (2));
+    const auto* poly = std::get_if<GeometricPrimitiveEntity>(p4.findEntity(r4.value->createdEntityIds[0]));
+    const auto* line = std::get_if<GeometricPrimitiveEntity>(p4.findEntity(r4.value->createdEntityIds[1]));
+    REQUIRE(poly != nullptr);
+    REQUIRE(line != nullptr);
+    CHECK_EQ(poly->points.size(), static_cast<std::size_t>(3));
+    CHECK_NEAR(poly->points[2].y, 1.0, 1e-12);
+    CHECK(line->kind == GeometricPrimitiveKind::SingleLine);
+    CHECK_NEAR(line->points[0].x, 10.0, 1e-12);
+    CHECK_NEAR(line->points[1].x, 20.0, 1e-12);
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP4: DWG round trip keeps open polylines open and closed ones closed") {
+    const auto dir = makeTempDir("irr_cad_dwg_closed");
+    auto engine = createCadImportExportEngine();
+    Project src = Project::createNew();
+    GeometricPrimitiveEntity open;
+    open.kind = GeometricPrimitiveKind::Polyline;
+    open.points = {{0.0, 0.0}, {5.0, 0.0}, {5.0, 5.0}};
+    open.closed = false;
+    src.addEntity(open);
+    GeometricPrimitiveEntity closed;
+    closed.kind = GeometricPrimitiveKind::Polyline;
+    closed.points = {{10.0, 0.0}, {15.0, 0.0}, {15.0, 5.0}};
+    closed.closed = true;
+    src.addEntity(closed);
+    VectorExportOptions eo;
+    eo.format = VectorFileFormat::Dwg;
+    REQUIRE(engine->exportVectorFile(src, dir / "c.dwg", eo).ok());
+    Project back = Project::createNew();
+    const auto r = engine->importVectorFile(back, dir / "c.dwg");
+    REQUIRE(r.ok());
+    REQUIRE((r.value->entitiesImported) == (2));
+    for (const EntityId id : r.value->createdEntityIds) {
+        const auto* g = std::get_if<GeometricPrimitiveEntity>(back.findEntity(id));
+        REQUIRE(g != nullptr);
+        CHECK_EQ(g->closed, g->points.front().x >= 10.0);
+    }
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP4: default contour height is converted from the source unit in DXF and CSV") {
+    const auto dir = makeTempDir("irr_cad_defheight");
+    auto engine = createCadImportExportEngine();
+    ImportExportSettings st;
+    st.importAsContours = true;
+    st.sourceUnit = LengthUnit::Foot;
+    st.defaultContourHeightM = 10.0;  // source units (feet) like SHP/MIF/DWG
+
+    writeTextFile(dir / "h.dxf", dxfDoc("0\nPOINT\n8\nA\n10\n0\n20\n0\n30\n0\n"));
+    Project p1 = Project::createNew();
+    const auto r1 = engine->importVectorFile(p1, dir / "h.dxf", st);
+    REQUIRE(r1.ok());
+    const auto* s1 = std::get_if<SpotHeightEntity>(p1.findEntity(r1.value->createdEntityIds.front()));
+    REQUIRE(s1 != nullptr);
+    CHECK_NEAR(s1->heightM, 3.048, 1e-9);
+
+    writeTextFile(dir / "h.csv", "1,2\n");
+    Project p2 = Project::createNew();
+    const auto r2 = engine->importVectorFile(p2, dir / "h.csv", st);
+    REQUIRE(r2.ok());
+    const auto* s2 = std::get_if<SpotHeightEntity>(p2.findEntity(r2.value->createdEntityIds.front()));
+    REQUIRE(s2 != nullptr);
+    CHECK_NEAR(s2->heightM, 3.048, 1e-9);
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP4: semicolon CSV with decimal comma imports; unparsable CSV fails loudly") {
+    const auto dir = makeTempDir("irr_cad_csv_semicolon");
+    auto engine = createCadImportExportEngine();
+
+    writeTextFile(dir / "de.csv", "X;Y;Z;Label\n10,5;20,25;3,5;BM1\n11.5;21;4;BM2\n");
+    Project p = Project::createNew();
+    const auto r = engine->importVectorFile(p, dir / "de.csv");
+    REQUIRE(r.ok());
+    REQUIRE((r.value->spotHeightsCreated) == (2));
+    const auto* a = std::get_if<SpotHeightEntity>(p.findEntity(r.value->createdEntityIds[0]));
+    const auto* b = std::get_if<SpotHeightEntity>(p.findEntity(r.value->createdEntityIds[1]));
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    CHECK_NEAR(a->position.x, 10.5, 1e-12);
+    CHECK_NEAR(a->position.y, 20.25, 1e-12);
+    CHECK_NEAR(a->heightM, 3.5, 1e-12);
+    CHECK(a->base.userAttributes == "BM1");
+    CHECK_NEAR(b->position.x, 11.5, 1e-12);
+
+    writeTextFile(dir / "bad.csv", "X,Y\nfoo,bar\nbaz,qux\n");
+    Project q = Project::createNew();
+    const auto rq = engine->importVectorFile(q, dir / "bad.csv");
+    CHECK(!rq.ok());
+    CHECK(rq.error == ErrorCode::ParseError);
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP4: -10,000 no-elevation sentinel, Douglas-Peucker and the 32,750-segment warning") {
+    const auto dir = makeTempDir("irr_cad_import_contours");
+    auto engine = createCadImportExportEngine();
+    ImportExportSettings st;
+    st.importAsContours = true;
+
+    writeTextFile(dir / "pts.csv", "1,2,-10000\n3,4,5\n5,6,-20000\n");
+    Project p = Project::createNew();
+    const auto r = engine->importVectorFile(p, dir / "pts.csv", st);
+    REQUIRE(r.ok());
+    CHECK_EQ(r.value->spotHeightsCreated, 1);
+    CHECK(hasDiag(r.value->diagnostics, "IMPORT-NO-ELEVATION"));
+
+    // Douglas-Peucker: the 0.01 m wiggle disappears with a 0.1 m tolerance, the 5 m corner stays.
+    writeTextFile(dir / "dp.dxf", dxfDoc(
+        "0\nLWPOLYLINE\n8\nC\n90\n6\n70\n0\n38\n100\n"
+        "10\n0\n20\n0\n10\n1\n20\n0.01\n10\n2\n20\n0\n10\n3\n20\n0.01\n10\n4\n20\n0\n"
+        "10\n4\n20\n5\n"));
+    st.contourSimplifyToleranceM = 0.1;
+    Project q = Project::createNew();
+    const auto rq = engine->importVectorFile(q, dir / "dp.dxf", st);
+    REQUIRE(rq.ok());
+    const auto* c = std::get_if<ContourEntity>(q.findEntity(rq.value->createdEntityIds.front()));
+    REQUIRE(c != nullptr);
+    REQUIRE((c->vertices.size()) == (static_cast<std::size_t>(3)));
+    CHECK_NEAR(c->vertices[1].x, 4.0, 1e-12);
+    CHECK_NEAR(c->vertices[1].y, 0.0, 1e-12);
+
+    // 32,760 vertices in one grouped CSV contour -> 32,759 segments -> warning.
+    std::string big = "ID,X,Y,Z\n";
+    for (int i = 0; i < 32760; ++i) {
+        big += "C1," + std::to_string(i) + "," + std::to_string(i % 7) + ",10\n";
+    }
+    writeTextFile(dir / "big.csv", big);
+    ImportExportSettings gs;
+    gs.importAsContours = true;
+    gs.csvGroupedById = true;
+    Project g = Project::createNew();
+    const auto rg = engine->importVectorFile(g, dir / "big.csv", gs);
+    REQUIRE(rg.ok());
+    CHECK(hasDiag(rg.value->diagnostics, "IMPORT-CONTOUR-SEGMENTS"));
     cleanupDir(dir);
 }

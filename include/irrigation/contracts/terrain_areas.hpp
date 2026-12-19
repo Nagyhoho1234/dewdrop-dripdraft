@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "irrigation/contracts/entities.hpp"
@@ -46,6 +48,22 @@ struct NodeElevationUpdateSummary {
     bool isFlatProject = false;
     std::vector<Diagnostic> diagnostics;
 };
+
+// Read-only view of the terrain triangulation built from a project's contours and
+// spot heights (QA, diagnostics and tests). Indices refer to `vertices`, which are
+// the merged elevation features in world coordinates.
+struct TerrainTriangulationSnapshot {
+    std::vector<Point3D> vertices;
+    std::vector<std::array<int, 3>> triangles;  // counter-clockwise
+    std::vector<std::pair<int, int>> constraintEdges;
+    // Vertices / constraint segments the triangulation could not honour (each one also
+    // reported in `diagnostics`). Empty for every valid input.
+    std::vector<int> uninsertedVertices;
+    std::vector<std::pair<int, int>> unrecoveredConstraintEdges;
+    std::vector<Diagnostic> diagnostics;
+};
+
+[[nodiscard]] TerrainTriangulationSnapshot buildTerrainTriangulationSnapshot(const Project& project);
 
 // Pure geometry utilities.
 [[nodiscard]] std::vector<Point2D> simplifyPolylineDouglasPeucker(

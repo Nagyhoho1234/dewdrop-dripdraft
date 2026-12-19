@@ -1,7 +1,12 @@
 #include <chrono>
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <map>
 #include <numbers>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "irrigation/contracts/layers.hpp"
@@ -371,6 +376,13 @@ TEST_CASE("0.5R corner, edge, interior arc alignment on 3.5x3.5 square, Matched 
     const EntityId eLeft = addTestOutlet("VAR", {0.0, 1.75}, 400.0, 3.5);
     const EntityId mid = addTestOutlet("VAR", {1.75, 1.75}, 400.0, 3.5);
     const EntityId fixedOut = addTestOutlet("FIX", {0.0, 0.0}, 400.0, 3.5);
+    {
+        // Explicit 180 deg fixed arc matching the FIX catalog item (WP2: no reliance on
+        // the entity's default 360 deg arc).
+        auto& fo = std::get<OutletEntity>(*proj.findEntityMutable(fixedOut));
+        fo.arcDeg = 180.0;
+        fo.wettedRadius->includedAngleDeg = 180.0;
+    }
     const EntityId demOut = addTestOutlet("DEM", {0.0, 0.0}, 500.0, 3.5);
 
     IrrigationAreaEntity area;
@@ -397,8 +409,10 @@ TEST_CASE("0.5R corner, edge, interior arc alignment on 3.5x3.5 square, Matched 
     checkArc(eLeft, 270.0, 180.0, 400.0);
     checkArc(mid, 0.0, 360.0, 400.0);
 
-    // Fixed & DemandPoint remain untouched.
-    checkArc(fixedOut, 0.0, 360.0, 400.0);
+    // Fixed 180 deg head at the SW corner: inside sector [0, 90], bisector 45 deg ->
+    // start = 45 - 180/2 = -45 = 315 deg; arc and flow unchanged (§8.3).
+    checkArc(fixedOut, 315.0, 180.0, 400.0);
+    // DemandPoint remains untouched.
     checkArc(demOut, 0.0, 360.0, 500.0);
 
     // Automatic alignment on newly placed outlet via INetworkLayoutEngine::placeOutlet.
@@ -815,4 +829,525 @@ TEST_CASE("Fixed-arc outlet rotates inward while preserving arcDeg and flowLh (�
     CHECK_NEAR(after->arcDeg, 90.0, 1e-6);
     CHECK_NEAR(after->flowLh, 200.0, 1e-6);
     CHECK_NEAR(after->orientationDeg, 0.0, 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// WP2-1: TIN must not silently drop input vertices (robust predicates).
+// Each case uses a non-planar terrain where every probed vertex carries its own
+// z (alternating 0 / 1), so a vertex that is missing from the triangulation is
+// visible from 1 mm away: the sample would interpolate its neighbours instead.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct ProbeVertex {
+    Point2D position;
+    Point2D probe;  // point a few um..1 mm from `position`, inside the hull
+    double z = 0.0;
+};
+
+int countVerticesNotHonoured(const ITerrainEngine& terrain,
+                             const Project& proj,
+                             const std::vector<ProbeVertex>& probes,
+                             double tol) {
+    int missing = 0;
+    for (const auto& pv : probes) {
+        const auto s = terrain.sampleElevation(proj, pv.probe);
+        if (!s.elevationM.has_value() || std::fabs(*s.elevationM - pv.z) > tol) {
+            ++missing;
+        }
+    }
+    return missing;
+}
+
+void addSpotHeightAt(Project& proj, double x, double y, double z) {
+    SpotHeightEntity s;
+    s.position = {x, y};
+    s.heightM = z;
+    proj.addEntity(std::move(s));
+}
+
+// 1000 m x 1000 m site: four corners + centre, plus a road survey of spot heights
+// every 2 m along the y = 0 hull edge (499 collinear hull points).
+std::vector<ProbeVertex> buildSquareWithRoadSurvey(Project& proj, double ox, double oy) {
+    addSpotHeightAt(proj, ox + 0.0, oy + 0.0, 0.0);
+    addSpotHeightAt(proj, ox + 1000.0, oy + 0.0, 0.0);
+    addSpotHeightAt(proj, ox + 1000.0, oy + 1000.0, 0.0);
+    addSpotHeightAt(proj, ox + 0.0, oy + 1000.0, 0.0);
+    addSpotHeightAt(proj, ox + 500.0, oy + 500.0, 0.0);
+    std::vector<ProbeVertex> probes;
+    for (int i = 1; i <= 499; ++i) {
+        const double x = ox + 2.0 * static_cast<double>(i);
+        const double z = (i % 2 == 0) ? 0.0 : 1.0;
+        addSpotHeightAt(proj, x, oy, z);
+        probes.push_back(ProbeVertex{{x, oy}, {x, oy + 1e-3}, z});
+    }
+    return probes;
+}
+
+// L x L site with a ring of `n` spot heights (radius r) around an off-grid centre.
+std::vector<ProbeVertex> buildSiteWithRing(Project& proj, double ox, double oy,
+                                           double siteL, double r, int n) {
+    addSpotHeightAt(proj, ox + 0.0, oy + 0.0, 0.0);
+    addSpotHeightAt(proj, ox + siteL, oy + 0.0, 0.0);
+    addSpotHeightAt(proj, ox + siteL, oy + siteL, 0.0);
+    addSpotHeightAt(proj, ox + 0.0, oy + siteL, 0.0);
+    const double cx = ox + siteL / 2.0 + 0.123;
+    const double cy = oy + siteL / 2.0 + 0.456;
+    std::vector<ProbeVertex> probes;
+    for (int k = 0; k < n; ++k) {
+        const double ang = 2.0 * std::numbers::pi * static_cast<double>(k) / static_cast<double>(n);
+        const double c = std::cos(ang);
+        const double s = std::sin(ang);
+        const double z = (k % 2 == 0) ? 0.0 : 1.0;
+        addSpotHeightAt(proj, cx + r * c, cy + r * s, z);
+        // Probe 10 um radially inward: the ring's ear triangles are only
+        // s^2 / (8 r) = 0.475 mm deep, so the probe stays in a triangle incident to vertex k.
+        probes.push_back(ProbeVertex{{cx + r * c, cy + r * s},
+                                     {cx + (r - 1e-5) * c, cy + (r - 1e-5) * s}, z});
+    }
+    return probes;
+}
+
+}  // namespace
+
+TEST_CASE("WP2 TIN keeps every spot height of a 2 m road survey on a 1 km site (local and georeferenced)") {
+    auto terrain = createTerrainEngine();
+    for (const auto& origin : {Point2D{0.0, 0.0}, Point2D{650000.0, 5250000.0}}) {
+        auto proj = Project::createNew(UnitPreset::Metric);
+        const auto probes = buildSquareWithRoadSurvey(proj, origin.x, origin.y);
+        // Weight of the far apex 1 mm inside a 2 m base triangle is < 1e-5; 0.01 is generous.
+        CHECK_EQ(countVerticesNotHonoured(*terrain, proj, probes, 0.01), 0);
+    }
+}
+
+TEST_CASE("WP2 TIN keeps every vertex of a 720-vertex r=50 m ring on a 3 km site (local and georeferenced)") {
+    auto terrain = createTerrainEngine();
+    for (const auto& origin : {Point2D{0.0, 0.0}, Point2D{650000.0, 5250000.0}}) {
+        auto proj = Project::createNew(UnitPreset::Metric);
+        const auto probes = buildSiteWithRing(proj, origin.x, origin.y, 3000.0, 50.0, 720);
+        // Barycentric weight of vertex k at the probe >= 1 - 0.01 / 0.475 ~ 0.98.
+        CHECK_EQ(countVerticesNotHonoured(*terrain, proj, probes, 0.05), 0);
+    }
+}
+
+TEST_CASE("WP2 contour crossing on an existing spot height averages all coincident elevations") {
+    // METHODS §5.2 rule 2: coincident / crossing elevations -> arithmetic mean.
+    // Spot (5,5) z=100, contour y=5 z=10 and contour x=5 z=20 all meet at (5,5):
+    // expected (100 + 10 + 20) / 3.
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto terrain = createTerrainEngine();
+    addSpotHeightAt(proj, 5.0, 5.0, 100.0);
+    ContourEntity h;
+    h.vertices = {{0.0, 5.0}, {10.0, 5.0}};
+    h.heightM = 10.0;
+    REQUIRE(terrain->addContour(proj, h).ok());
+    ContourEntity v;
+    v.vertices = {{5.0, 0.0}, {5.0, 10.0}};
+    v.heightM = 20.0;
+    REQUIRE(terrain->addContour(proj, v).ok());
+
+    const auto s = terrain->sampleElevation(proj, {5.0, 5.0});
+    REQUIRE(s.elevationM.has_value());
+    CHECK(s.exactFeatureMatch);
+    CHECK_NEAR(*s.elevationM, 130.0 / 3.0, 1e-9);
+}
+
+TEST_CASE("WP2 Fixed part-circle head well inside an area keeps its orientation (§8.3)") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto areaEngine = createIrrigationAreaEngine();
+    proj.catalog.outlets.push_back(makeOutletCatalog("FIX90", OutletArcType::Fixed, 90.0));
+
+    IrrigationAreaEntity area;
+    area.vertices = makeRect(0.0, 0.0, 20.0, 20.0);
+    REQUIRE(areaEngine->addIrrigationArea(proj, area, false).ok());
+
+    // Head at the centre: 0.5 R = 2.5 m circle never reaches the boundary -> unchanged.
+    OutletEntity out;
+    out.position = {10.0, 10.0};
+    out.catalogOutletId = "FIX90";
+    out.arcDeg = 90.0;
+    out.flowLh = 200.0;
+    out.radiusM = 5.0;
+    out.orientationDeg = 0.0;
+    WettedRadiusArc wr;
+    wr.radiusM = 5.0;
+    wr.startAngleDeg = 0.0;  // facing 45 deg (NE)
+    wr.includedAngleDeg = 90.0;
+    out.wettedRadius = wr;
+    const EntityId outId = proj.addEntity(out);
+
+    areaEngine->alignSingleOutletToEnclosingArea(proj, outId);
+    const auto& after = std::get<OutletEntity>(*proj.findEntity(outId));
+    REQUIRE(after.wettedRadius.has_value());
+    CHECK_NEAR(after.wettedRadius->startAngleDeg, 0.0, 1e-9);
+    CHECK_NEAR(after.wettedRadius->includedAngleDeg, 90.0, 1e-9);
+    CHECK_NEAR(after.orientationDeg, 0.0, 1e-9);
+    CHECK_NEAR(after.arcDeg, 90.0, 1e-9);
+    CHECK_NEAR(after.flowLh, 200.0, 1e-9);
+}
+
+TEST_CASE("WP2 Fixed head uses the catalog fixed arc, not the entity's default 360 (§8.3)") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto areaEngine = createIrrigationAreaEngine();
+    proj.catalog.outlets.push_back(makeOutletCatalog("FIX90", OutletArcType::Fixed, 90.0));
+
+    IrrigationAreaEntity area;
+    area.vertices = makeRect(0.0, 0.0, 20.0, 20.0);
+    REQUIRE(areaEngine->addIrrigationArea(proj, area, false).ok());
+
+    OutletEntity out;  // arcDeg left at the entity default (360)
+    out.position = {0.0, 0.0};
+    out.catalogOutletId = "FIX90";
+    out.flowLh = 200.0;
+    out.radiusM = 5.0;
+    out.orientationDeg = 180.0;
+    WettedRadiusArc wr;
+    wr.radiusM = 5.0;
+    wr.startAngleDeg = 180.0;
+    wr.includedAngleDeg = 90.0;
+    out.wettedRadius = wr;
+    const EntityId outId = proj.addEntity(out);
+
+    // SW corner: inside sector is [0, 90] deg, bisector 45 -> fixed 90 deg arc starts at 0.
+    CHECK(areaEngine->alignSingleOutletToEnclosingArea(proj, outId));
+    const auto& after = std::get<OutletEntity>(*proj.findEntity(outId));
+    REQUIRE(after.wettedRadius.has_value());
+    CHECK_NEAR(after.wettedRadius->startAngleDeg, 0.0, 1e-6);
+    CHECK_NEAR(after.orientationDeg, 0.0, 1e-6);
+    CHECK_NEAR(after.flowLh, 200.0, 1e-9);
+}
+
+TEST_CASE("WP2 recommended run time above 23:59 is capped with a warning") {
+    // 10 x 10 m area, 100 mm depth -> 10 m^3 = 10000 L at 300 L/h -> 2000 min (33 h 20 min).
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto areaEngine = createIrrigationAreaEngine();
+    IrrigationAreaEntity area;
+    area.name = "Slow";
+    area.vertices = makeRect(0.0, 0.0, 10.0, 10.0);
+    area.requirementMode = WaterRequirementMode::Depth;
+    area.requiredWaterValue = 0.1;
+    const auto areaRes = areaEngine->addIrrigationArea(proj, area, false);
+    REQUIRE(areaRes.ok());
+
+    ControlValveEntity cv;
+    cv.zoneName = "Z";
+    cv.position = {-1.0, 5.0};
+    const EntityId cvId = proj.addEntity(cv);
+    OutletEntity o;
+    o.position = {5.0, 5.0};
+    o.flowLh = 300.0;
+    const EntityId oId = proj.addEntity(o);
+    PipeEntity p;
+    p.startNodeId = cvId;
+    p.endNodeId = oId;
+    proj.addEntity(p);
+
+    const auto sum = areaEngine->computeAreaWaterSummary(proj, *areaRes.value);
+    REQUIRE(sum.ok());
+    CHECK_NEAR(sum.value->recommendedRunTimeMinutes, 2000.0, 1e-6);
+    CHECK_EQ(sum.value->recommendedRunTime.hours, 23);
+    CHECK_EQ(sum.value->recommendedRunTime.minutes, 59);
+    bool sawCapWarning = false;
+    for (const auto& d : sum.value->diagnostics) {
+        if (d.severity == DiagnosticSeverity::Warning && d.ruleId == "RUNTIME-CAP") {
+            sawCapWarning = true;
+        }
+    }
+    CHECK(sawCapWarning);
+
+    CHECK(areaEngine->applyRecommendedRunTimes(proj).ok());
+    const auto& cvAfter = std::get<ControlValveEntity>(*proj.findEntity(cvId));
+    CHECK_EQ(cvAfter.runTime.hours, 23);
+    CHECK_EQ(cvAfter.runTime.minutes, 59);
+}
+
+TEST_CASE("WP2 Show Flow counts tape crossings at tape vertices and ignores corner touches (§7.3)") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto areaEngine = createIrrigationAreaEngine();
+    TapeCatalogItem tCat;
+    tCat.base.id = "tape1";
+    tCat.base.description = "Tape";
+    tCat.base.supplierCode = "TEST";
+    tCat.nominalSdrLphPer100m = 100.0;  // 1 L/h per metre
+    proj.catalog.tapes.push_back(tCat);
+    const auto lasso = makeRect(0.0, 0.0, 50.0, 50.0);
+
+    // Zig-zag whose vertices sit exactly on the left edge: out->in at (0,15),
+    // in->out at (0,25), out->in at (0,35) = 3 crossings -> must be excluded.
+    {
+        auto p2 = proj;
+        TapeEntity zz;
+        zz.catalogTapeId = "tape1";
+        zz.vertices = {{-5.0, 10.0}, {0.0, 15.0}, {5.0, 20.0}, {0.0, 25.0},
+                       {-5.0, 30.0}, {0.0, 35.0}, {5.0, 40.0}};
+        p2.addEntity(zz);
+        const auto s = areaEngine->computeShowFlowLasso(p2, lasso);
+        CHECK_EQ(s.skippedMultiCrossingTapeCount, 1);
+        CHECK_EQ(s.tapeCount, 0);
+        CHECK_NEAR(s.totalNominalFlowLh, 0.0, 1e-9);
+    }
+
+    // Tape that only touches the SW corner (0,0) from outside, then really enters through
+    // the bottom edge and leaves through the right edge: 2 crossings -> included.
+    // Inside length = |(50/3,0)-(25,25)| + |(25,25)-(50,25)| = sqrt(8125)/3 + 25.
+    {
+        auto p2 = proj;
+        TapeEntity t;
+        t.catalogTapeId = "tape1";
+        t.vertices = {{-5.0, 5.0}, {5.0, -5.0}, {25.0, 25.0}, {60.0, 25.0}};
+        p2.addEntity(t);
+        const auto s = areaEngine->computeShowFlowLasso(p2, lasso);
+        CHECK_EQ(s.skippedMultiCrossingTapeCount, 0);
+        CHECK_EQ(s.tapeCount, 1);
+        CHECK_NEAR(s.totalNominalFlowLh, std::sqrt(8125.0) / 3.0 + 25.0, 1e-6);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WP2-1: structural checks on the triangulation itself.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct TinCheckResult {
+    int verticesMissing = 0;          // input vertices not used by any triangle
+    int nonCcwTriangles = 0;
+    int nonDelaunayEdges = 0;         // unconstrained interior edges failing the in-circle test
+    int constraintEdgesMissing = 0;   // constraint segments that are not triangle edges
+    double areaSum = 0.0;
+    double hullArea = 0.0;
+};
+
+double cross3(const Point3D& o, const Point3D& a, const Point3D& b) {
+    // Relative to o to keep georeferenced inputs well conditioned.
+    return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+double convexHullArea(std::vector<Point3D> pts) {
+    std::sort(pts.begin(), pts.end(), [](const Point3D& a, const Point3D& b) {
+        return a.x < b.x || (a.x == b.x && a.y < b.y);
+    });
+    std::vector<Point3D> hull;
+    for (int pass = 0; pass < 2; ++pass) {
+        const std::size_t start = hull.size();
+        for (const auto& p : pts) {
+            while (hull.size() >= start + 2 &&
+                   cross3(hull[hull.size() - 2], hull.back(), p) <= 0.0) {
+                hull.pop_back();
+            }
+            hull.push_back(p);
+        }
+        hull.pop_back();
+        std::reverse(pts.begin(), pts.end());
+    }
+    double a2 = 0.0;
+    const Point3D& o = hull.front();
+    for (std::size_t i = 1; i + 1 < hull.size(); ++i) {
+        a2 += cross3(o, hull[i], hull[i + 1]);
+    }
+    return 0.5 * a2;
+}
+
+TinCheckResult checkTriangulation(const TerrainTriangulationSnapshot& snap) {
+    TinCheckResult r;
+    const auto& V = snap.vertices;
+    std::vector<int> used(V.size(), 0);
+    std::set<std::pair<int, int>> constraints;
+    for (const auto& [a, b] : snap.constraintEdges) {
+        constraints.insert({std::min(a, b), std::max(a, b)});
+    }
+    std::map<std::pair<int, int>, std::pair<int, int>> directed;  // (u,v) -> (tri, opposite)
+    for (std::size_t t = 0; t < snap.triangles.size(); ++t) {
+        const auto& tri = snap.triangles[t];
+        for (int k = 0; k < 3; ++k) {
+            used[static_cast<std::size_t>(tri[static_cast<std::size_t>(k)])] = 1;
+        }
+        const auto& a = V[static_cast<std::size_t>(tri[0])];
+        const auto& b = V[static_cast<std::size_t>(tri[1])];
+        const auto& c = V[static_cast<std::size_t>(tri[2])];
+        const double area2 = cross3(a, b, c);
+        if (!(area2 > 0.0)) {
+            ++r.nonCcwTriangles;
+        }
+        r.areaSum += 0.5 * area2;
+        for (int k = 0; k < 3; ++k) {
+            const int u = tri[static_cast<std::size_t>(k)];
+            const int v = tri[static_cast<std::size_t>((k + 1) % 3)];
+            const int w = tri[static_cast<std::size_t>((k + 2) % 3)];
+            directed[{u, v}] = {static_cast<int>(t), w};
+        }
+    }
+    for (std::size_t i = 0; i < V.size(); ++i) {
+        if (used[i] == 0) {
+            ++r.verticesMissing;
+        }
+    }
+    for (const auto& e : constraints) {
+        if (!directed.contains({e.first, e.second}) && !directed.contains({e.second, e.first})) {
+            ++r.constraintEdgesMissing;
+        }
+    }
+    // Local Delaunay test of every unconstrained interior edge: the opposite vertex d of
+    // the neighbouring triangle must not lie clearly inside the circumcircle of (u, v, w).
+    // Evaluated relative to d with a relative tolerance so near-cocircular inputs pass.
+    for (const auto& [uv, tw] : directed) {
+        const auto [u, v] = uv;
+        if (u > v) {
+            continue;  // each undirected edge once
+        }
+        const auto other = directed.find({v, u});
+        if (other == directed.end()) {
+            continue;  // hull edge
+        }
+        if (constraints.contains({u, v})) {
+            continue;
+        }
+        const auto& a = V[static_cast<std::size_t>(u)];
+        const auto& b = V[static_cast<std::size_t>(v)];
+        const auto& c = V[static_cast<std::size_t>(tw.second)];
+        const auto& d = V[static_cast<std::size_t>(other->second.second)];
+        const double adx = a.x - d.x, ady = a.y - d.y;
+        const double bdx = b.x - d.x, bdy = b.y - d.y;
+        const double cdx = c.x - d.x, cdy = c.y - d.y;
+        const double al = adx * adx + ady * ady;
+        const double bl = bdx * bdx + bdy * bdy;
+        const double cl = cdx * cdx + cdy * cdy;
+        const double det = al * (bdx * cdy - cdx * bdy) + bl * (cdx * ady - adx * cdy) +
+                           cl * (adx * bdy - bdx * ady);
+        const double perm = al * (std::fabs(bdx * cdy) + std::fabs(cdx * bdy)) +
+                            bl * (std::fabs(cdx * ady) + std::fabs(adx * cdy)) +
+                            cl * (std::fabs(adx * bdy) + std::fabs(bdx * ady));
+        if (det > 1e-9 * perm) {
+            ++r.nonDelaunayEdges;
+        }
+    }
+    r.hullArea = convexHullArea(V);
+    return r;
+}
+
+void requireCompleteDelaunay(const TerrainTriangulationSnapshot& snap, std::size_t expectedVertices) {
+    CHECK_EQ(snap.vertices.size(), expectedVertices);
+    CHECK(snap.uninsertedVertices.empty());
+    CHECK(snap.unrecoveredConstraintEdges.empty());
+    CHECK(snap.diagnostics.empty());
+    const auto r = checkTriangulation(snap);
+    CHECK_EQ(r.verticesMissing, 0);
+    CHECK_EQ(r.nonCcwTriangles, 0);
+    CHECK_EQ(r.nonDelaunayEdges, 0);
+    CHECK_EQ(r.constraintEdgesMissing, 0);
+    // Triangles tile the convex hull exactly once: no holes, no overlaps.
+    CHECK_NEAR(r.areaSum, r.hullArea, 1e-9 * std::max(1.0, r.hullArea));
+}
+
+}  // namespace
+
+TEST_CASE("WP2 TIN snapshot: road survey and ring inputs keep every vertex and are Delaunay") {
+    for (const auto& origin : {Point2D{0.0, 0.0}, Point2D{650000.0, 5250000.0}}) {
+        {
+            auto proj = Project::createNew(UnitPreset::Metric);
+            buildSquareWithRoadSurvey(proj, origin.x, origin.y);
+            requireCompleteDelaunay(buildTerrainTriangulationSnapshot(proj), 5 + 499);
+        }
+        {
+            auto proj = Project::createNew(UnitPreset::Metric);
+            buildSiteWithRing(proj, origin.x, origin.y, 3000.0, 50.0, 720);
+            requireCompleteDelaunay(buildTerrainTriangulationSnapshot(proj), 4 + 720);
+        }
+    }
+}
+
+TEST_CASE("WP2 TIN snapshot: closed ring contour (720 constrained segments) on a georeferenced 3 km site") {
+    for (const auto& origin : {Point2D{0.0, 0.0}, Point2D{650000.0, 5250000.0}}) {
+        auto proj = Project::createNew(UnitPreset::Metric);
+        auto terrain = createTerrainEngine();
+        const double L = 3000.0;
+        addSpotHeightAt(proj, origin.x, origin.y, 0.0);
+        addSpotHeightAt(proj, origin.x + L, origin.y, 0.0);
+        addSpotHeightAt(proj, origin.x + L, origin.y + L, 0.0);
+        addSpotHeightAt(proj, origin.x, origin.y + L, 0.0);
+        ContourEntity ring;
+        const double cx = origin.x + L / 2.0 + 0.123;
+        const double cy = origin.y + L / 2.0 + 0.456;
+        for (int k = 0; k <= 720; ++k) {
+            const double ang = 2.0 * std::numbers::pi * static_cast<double>(k % 720) / 720.0;
+            ring.vertices.push_back({cx + 50.0 * std::cos(ang), cy + 50.0 * std::sin(ang)});
+        }
+        ring.heightM = 12.0;
+        REQUIRE(terrain->addContour(proj, ring).ok());
+
+        const auto snap = buildTerrainTriangulationSnapshot(proj);
+        CHECK_EQ(snap.constraintEdges.size(), std::size_t{720});
+        requireCompleteDelaunay(snap, 4 + 720);
+
+        // Inside the closed contour the terrain is flat at the contour height.
+        const auto inside = terrain->sampleElevation(proj, {cx + 10.0, cy - 7.0});
+        REQUIRE(inside.elevationM.has_value());
+        CHECK_NEAR(*inside.elevationM, 12.0, 1e-9);
+    }
+}
+
+TEST_CASE("WP2 TIN snapshot: random cloud with near-duplicates, collinear hull rows, tight arc and exact grid") {
+    for (const auto& origin : {Point2D{0.0, 0.0}, Point2D{650000.0, 5250000.0}}) {
+        auto proj = Project::createNew(UnitPreset::Metric);
+        std::size_t count = 0;
+        std::uint64_t rng = 0x243F6A8885A308D3ULL;
+        auto uniform = [&rng]() {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            return static_cast<double>(rng >> 11) * (1.0 / 9007199254740992.0);
+        };
+        // 1500 random points on a 1 km site, each with a near-duplicate 3 um away
+        // (above the 1 um merge tolerance, so both must be kept).
+        for (int i = 0; i < 1500; ++i) {
+            const double x = origin.x + 1000.0 * uniform();
+            const double y = origin.y + 1000.0 * uniform();
+            addSpotHeightAt(proj, x, y, 100.0 * uniform());
+            addSpotHeightAt(proj, x + 3e-6, y, 100.0 * uniform());
+            count += 2;
+        }
+        // Corners and a 1 m collinear row along the top and left hull edges.
+        addSpotHeightAt(proj, origin.x - 1.0, origin.y - 1.0, 0.0);
+        addSpotHeightAt(proj, origin.x + 1001.0, origin.y - 1.0, 0.0);
+        addSpotHeightAt(proj, origin.x + 1001.0, origin.y + 1001.0, 0.0);
+        addSpotHeightAt(proj, origin.x - 1.0, origin.y + 1001.0, 0.0);
+        count += 4;
+        for (int i = 0; i < 1001; ++i) {
+            addSpotHeightAt(proj, origin.x + static_cast<double>(i), origin.y + 1001.0, 1.0);
+            addSpotHeightAt(proj, origin.x - 1.0, origin.y + static_cast<double>(i), 1.0);
+            count += 2;
+        }
+        // Tight bend: half circle r = 0.5 m with vertices every ~5 mm.
+        const int nArc = 314;
+        for (int k = 0; k <= nArc; ++k) {
+            const double ang = std::numbers::pi * static_cast<double>(k) / nArc;
+            addSpotHeightAt(proj, origin.x + 300.0 + 0.5 * std::cos(ang),
+                            origin.y + 700.0 + 0.5 * std::sin(ang), 2.0);
+            ++count;
+        }
+        // Exact 2 m grid patch (every quad cocircular).
+        for (int gx = 0; gx < 20; ++gx) {
+            for (int gy = 0; gy < 20; ++gy) {
+                addSpotHeightAt(proj, origin.x + 600.0 + 2.0 * gx, origin.y + 200.0 + 2.0 * gy, 3.0);
+                ++count;
+            }
+        }
+        requireCompleteDelaunay(buildTerrainTriangulationSnapshot(proj), count);
+    }
+}
+
+TEST_CASE("WP2 interpolateProjectNodeElevations reports no TIN diagnostics for a valid survey") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto terrain = createTerrainEngine();
+    buildSquareWithRoadSurvey(proj, 650000.0, 5250000.0);
+    HydraulicJunctionEntity j;
+    j.position = {650000.0 + 2.0, 5250000.0 + 1e-3};
+    const EntityId jId = proj.addEntity(j);
+    const auto summary = terrain->interpolateProjectNodeElevations(proj);
+    CHECK(summary.diagnostics.empty());
+    const auto& jAfter = std::get<HydraulicJunctionEntity>(*proj.findEntity(jId));
+    REQUIRE(jAfter.elevationM.has_value());
+    // Spot at x=2 (i=1, odd) has z = 1; 1 mm inside the hull the value is ~1.
+    CHECK_NEAR(*jAfter.elevationM, 1.0, 0.01);
 }

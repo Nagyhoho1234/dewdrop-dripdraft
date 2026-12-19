@@ -26,6 +26,7 @@
 #include "cad_dialogs.hpp"
 #include "catalog_editor_window.hpp"
 #include "curve_fit_panel.hpp"
+#include "number_locale.hpp"
 #include "settings_sheet_dialog.hpp"
 #include "irrigation/contracts/catalog.hpp"
 #include "irrigation/contracts/catalog_store.hpp"
@@ -43,6 +44,14 @@ using irrigation::core::ErrorCode;
 using irrigation::core::Status;
 using irrigation::core::UnitPreset;
 using irrigation::ui::CatalogEditorWindow;
+
+// Switches the UI number format to Hungarian (decimal comma) for one test and
+// restores the previous default locale + display format afterwards.
+struct HungarianLocaleScope {
+    QLocale previous = QLocale();
+    HungarianLocaleScope() { irrigation::ui::setNumberLocaleForTesting(QLocale(QLocale::Hungarian)); }
+    ~HungarianLocaleScope() { irrigation::ui::setNumberLocaleForTesting(previous); }
+};
 
 void selectSection(CatalogEditorWindow& win, CatalogEditorWindow::Section sec) {
     auto* list = win.findChild<QListWidget*>(QStringLiteral("catalogGroupList"));
@@ -693,6 +702,96 @@ private slots:
         QCOMPARE(QString::fromStdString(editor.catalogSession().currentCatalog().pipes[0].base.description),
                  QStringLiteral("ModernBrand PVC 25"));
         dlg->hide();
+    }
+
+    void decimalCommaInputAndDisplayUnderHungarianLocale() {
+        HungarianLocaleScope hu;
+        QCOMPARE(irrigation::ui::formatNumber(1.5, 2), QStringLiteral("1,50"));
+
+        // Go to Coordinates: "650123,5;5250000,25" in a single field.
+        {
+            irrigation::core::UnitSettings units;
+            irrigation::ui::GotoCoordsDialog dlg(units);
+            auto* xEdit = dlg.findChild<QLineEdit*>(QStringLiteral("gotoXEdit"));
+            auto* buttons = dlg.findChild<QDialogButtonBox*>();
+            QVERIFY(xEdit && buttons);
+            xEdit->setText(QStringLiteral("650123,5;5250000,25"));
+            buttons->button(QDialogButtonBox::Ok)->click();
+            const auto pt = dlg.targetPoint();
+            QVERIFY(pt.has_value());
+            QVERIFY(std::abs(pt->x - 650123.5) < 1e-6);
+            QVERIFY(std::abs(pt->y - 5250000.25) < 1e-6);
+        }
+        // Separate X / Y fields, each with a decimal comma.
+        {
+            irrigation::core::UnitSettings units;
+            irrigation::ui::GotoCoordsDialog dlg(units);
+            auto* xEdit = dlg.findChild<QLineEdit*>(QStringLiteral("gotoXEdit"));
+            auto* yEdit = dlg.findChild<QLineEdit*>(QStringLiteral("gotoYEdit"));
+            auto* buttons = dlg.findChild<QDialogButtonBox*>();
+            QVERIFY(xEdit && yEdit && buttons);
+            xEdit->setText(QStringLiteral("650123,5"));
+            yEdit->setText(QStringLiteral("5250000,25"));
+            buttons->button(QDialogButtonBox::Ok)->click();
+            const auto pt = dlg.targetPoint();
+            QVERIFY(pt.has_value());
+            QVERIFY(std::abs(pt->x - 650123.5) < 1e-6);
+            QVERIFY(std::abs(pt->y - 5250000.25) < 1e-6);
+        }
+
+        // Curve-fit point cells accept "1,5"-style input.
+        {
+            irrigation::ui::CurveFitPanel panel;
+            panel.setModel(irrigation::ui::CurveFitPanel::CurveFitModel::PumpHead);
+            auto* table = panel.findChild<QTableWidget*>(QStringLiteral("curveFitDataTable"));
+            QVERIFY(table != nullptr);
+            const char* xs[] = {"0", "3,6", "7,2", "14,4"};
+            const char* ys[] = {"30", "30,5", "30", "26"};
+            for (int i = 0; i < 4; ++i) {
+                table->item(i, 1)->setText(QString::fromLatin1(xs[i]));
+                table->item(i, 2)->setText(QString::fromLatin1(ys[i]));
+            }
+            QVERIFY(panel.runFit());
+            const auto res = panel.lastResult();
+            QVERIFY(res.has_value());
+            QVERIFY(std::abs(res->coeffA - (-0.5)) < 1e-6);
+            QVERIFY(std::abs(res->coeffB - 1.0) < 1e-6);
+            QVERIFY(std::abs(res->coeffC - 30.0) < 1e-6);
+            // Points written back by the panel use the decimal comma.
+            panel.setDataPoints({{1.5, 2.25}});
+            QCOMPARE(table->item(0, 1)->text(), QStringLiteral("1,5"));
+            QCOMPARE(table->item(0, 2)->text(), QStringLiteral("2,25"));
+        }
+
+        // Catalog numeric field: typing "0,35" stores 0.35 and shows a comma.
+        {
+            auto session = irrigation::core::createCatalogSession();
+            QVERIFY(session->applyMutation("Seed pipe", [](CatalogSnapshot& cat) {
+                irrigation::core::PipeCatalogItem p;
+                p.base.id = "P-HU";
+                p.base.description = "Hu Pipe";
+                p.base.supplierCode = "SUP1";
+                p.nominalDiameterMm = 25.0;
+                p.actualDiameterMm = 21.4;
+                p.roughnessC = 140.0;
+                p.allowablePressureM = 16.0;
+                cat.pipes.push_back(p);
+                return Status::success();
+            }).ok());
+            CatalogEditorWindow editor(std::move(session));
+            editor.show();
+            QApplication::processEvents();
+            auto* spin = editor.findChild<QDoubleSpinBox*>(QStringLiteral("inspectorPipeNomDiamSpin"));
+            QVERIFY(spin != nullptr);
+            auto* spinEdit = spin->findChild<QLineEdit*>();
+            QVERIFY(spinEdit != nullptr);
+            spinEdit->selectAll();
+            QTest::keyClicks(spinEdit, QStringLiteral("0,35"));
+            spin->interpretText();
+            QVERIFY2(std::abs(spin->value() - 0.35) < 1e-9, qPrintable(QString::number(spin->value())));
+            QVERIFY(spin->text().contains(QLatin1Char(',')));
+            QVERIFY(!spin->text().contains(QLatin1Char('.')));
+        }
     }
 
     void settingsUnitsMetricUsRoundTrip() {

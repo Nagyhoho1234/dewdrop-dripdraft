@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "terrain_area_dialogs.hpp"
+#include "number_locale.hpp"
 
 #include <QCheckBox>
 #include <QClipboard>
@@ -390,10 +391,10 @@ ShowFlowDialog::ShowFlowDialog(
         irrigation::core::PrecipitationUnit::MillimetersPerHour,
         units.precipitation);
 
-    const QString areaText = QStringLiteral("%1 %2").arg(planArea, 0, 'f', 2).arg(aSym);
+    const QString areaText = QStringLiteral("%1 %2").arg(formatNumber(planArea, 2)).arg(aSym);
     const QString outletText = QString::number(summary.outletCount);
-    const QString flowText = QStringLiteral("%1 %2").arg(totalFlow, 0, 'f', 2).arg(fSym);
-    const QString precipText = QStringLiteral("%1 %2").arg(meanPrecip, 0, 'f', 2).arg(prSym);
+    const QString flowText = QStringLiteral("%1 %2").arg(formatNumber(totalFlow, 2)).arg(fSym);
+    const QString precipText = QStringLiteral("%1 %2").arg(formatNumber(meanPrecip, 2)).arg(prSym);
 
     formattedText_ = QStringLiteral(
                          "Show Flow Summary\n"

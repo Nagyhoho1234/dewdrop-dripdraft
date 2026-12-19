@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "line_types.hpp"
+#include "number_locale.hpp"
 #include "settings_sheet_dialog.hpp"
 
 #include <algorithm>
@@ -1790,7 +1791,7 @@ SettingsSheetState SettingsSheetDialog::readStateFromWidgets() const {
             rule.layer = item->text().trimmed().toStdString();
         }
         if (const auto* item = labelsTable_->item(r, 4)) {
-            rule.textHeightM = std::max(0.01, item->text().toDouble());
+            rule.textHeightM = std::max(0.01, parseNumber(item->text()).value_or(0.0));
         }
         out.labelSettings.rules.push_back(std::move(rule));
     }
@@ -1907,7 +1908,7 @@ void SettingsSheetDialog::populateLabelsTable(const irrigation::core::LabelSetti
 
         auto* tplItem = new QTableWidgetItem(QString::fromStdString(rule.templateText));
         auto* layerItem = new QTableWidgetItem(QString::fromStdString(rule.layer));
-        auto* htItem = new QTableWidgetItem(QString::number(rule.textHeightM, 'f', 2));
+        auto* htItem = new QTableWidgetItem(formatNumber(rule.textHeightM, 2));
 
         labelsTable_->setItem(r, 0, typeItem);
         labelsTable_->setItem(r, 1, enItem);

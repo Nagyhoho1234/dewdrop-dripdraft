@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "design_dialogs.hpp"
+#include "number_locale.hpp"
 #include "path_utils.hpp"
 
 #include <algorithm>
@@ -701,8 +702,8 @@ void ViewErrorsDialog::populateTable() {
             const double dy = irrigation::core::convertLength(
                 rawY, LengthUnit::Meter, units_.distance);
             locText = QStringLiteral("(%1, %2) %3")
-                          .arg(dx, 0, 'f', prec)
-                          .arg(dy, 0, 'f', prec)
+                          .arg(formatNumber(dx, prec))
+                          .arg(formatNumber(dy, prec))
                           .arg(dSym);
         }
         table_->setItem(row, 3, new QTableWidgetItem(locText));

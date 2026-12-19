@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "cad_dialogs.hpp"
+#include "number_locale.hpp"
 #include "hydraulic_dialogs.hpp"
 
 #include <algorithm>
@@ -122,7 +123,7 @@ GotoCoordsDialog::GotoCoordsDialog(const irrigation::core::UnitSettings& units,
 
     xEdit_ = new QLineEdit(this);
     xEdit_->setObjectName(QStringLiteral("gotoXEdit"));
-    xEdit_->setPlaceholderText(tr("X or paste \"X, Y\""));
+    xEdit_->setPlaceholderText(tr("X or paste \"X%1 Y\"").arg(listSeparator()));
     connect(xEdit_, &QLineEdit::textEdited, this, &GotoCoordsDialog::onXTextEdited);
 
     yEdit_ = new QLineEdit(this);
@@ -152,7 +153,7 @@ std::optional<irrigation::core::Point2D> GotoCoordsDialog::targetPoint() const {
 }
 
 void GotoCoordsDialog::onXTextEdited(const QString& text) {
-    if (!text.contains(QLatin1Char(',')) && !text.trimmed().contains(QLatin1Char(' ')) &&
+    if (!text.contains(QLatin1Char(',')) && !text.contains(QLatin1Char(';')) && !text.trimmed().contains(QLatin1Char(' ')) &&
         !text.contains(QLatin1Char('\t'))) {
         return;
     }
@@ -171,8 +172,8 @@ void GotoCoordsDialog::onXTextEdited(const QString& text) {
         units_.distance);
     QSignalBlocker bx(xEdit_);
     QSignalBlocker by(yEdit_);
-    xEdit_->setText(QString::number(dispX, 'g', 10));
-    yEdit_->setText(QString::number(dispY, 'g', 10));
+    xEdit_->setText(numberLocale().toString(dispX, 'g', 10));
+    yEdit_->setText(numberLocale().toString(dispY, 'g', 10));
 }
 
 void GotoCoordsDialog::onAcceptClicked() {
@@ -184,13 +185,13 @@ void GotoCoordsDialog::onAcceptClicked() {
         parsed = irrigation::core::parseCoordinatePair(
             xText.toStdString(), units_, userOriginEnabled_, userOrigin_);
     } else {
-        const QString combined = QStringLiteral("%1,%2").arg(xText, yText);
+        const QString combined = QStringLiteral("%1%2 %3").arg(xText, QString(listSeparator()), yText);
         parsed = irrigation::core::parseCoordinatePair(
             combined.toStdString(), units_, userOriginEnabled_, userOrigin_);
     }
 
     if (!parsed.has_value()) {
-        errorLabel_->setText(tr("Enter valid X, Y coordinates."));
+        errorLabel_->setText(tr("Enter valid X%1 Y coordinates.").arg(listSeparator()));
         errorLabel_->show();
         return;
     }
@@ -562,10 +563,10 @@ EntityPropertiesDialog::EntityPropertiesDialog(
             const auto& hr = *pipe->hydraulicResult;
             auto* resLbl = new QLabel(
                 QStringLiteral("Q=%1 %2, V=%3 m/s, HL=%4 %5")
-                    .arg(toFlowDispLs(hr.flowLs), 0, 'f', 2)
+                    .arg(formatNumber(toFlowDispLs(hr.flowLs), 2))
                     .arg(fSym)
-                    .arg(hr.velocityMs, 0, 'f', 2)
-                    .arg(toPressDisp(hr.headlossM), 0, 'f', 2)
+                    .arg(formatNumber(hr.velocityMs, 2))
+                    .arg(formatNumber(toPressDisp(hr.headlossM), 2))
                     .arg(pSym),
                 box);
             resLbl->setWordWrap(true);
@@ -654,9 +655,9 @@ EntityPropertiesDialog::EntityPropertiesDialog(
         doubleSpin2_ = makeSpin(0.0, 1e7, toFlowDispLh(out->flowLh), 5, fSym, QStringLiteral("entityOutletFlowSpin"), box);
         doubleSpin3_ = makeSpin(1.0, 360.0, out->arcDeg, 1, QStringLiteral("\u00B0"), QStringLiteral("entityOutletArcSpin"), box);
         doubleSpin4_ = makeSpin(-360.0, 360.0, out->orientationDeg, 1, QStringLiteral("\u00B0"), QStringLiteral("entityOrientationSpin"), box);
-        auto* roRadius = new QLineEdit(QStringLiteral("%1 %2").arg(toDistDisp(out->radiusM), 0, 'f', 2).arg(dSym), box);
+        auto* roRadius = new QLineEdit(QStringLiteral("%1 %2").arg(formatNumber(toDistDisp(out->radiusM), 2)).arg(dSym), box);
         roRadius->setReadOnly(true);
-        auto* roInt = new QLineEdit(QStringLiteral("%1 %2").arg(toPrecipDisp(out->intensityMmh), 0, 'f', 2).arg(prSym), box);
+        auto* roInt = new QLineEdit(QStringLiteral("%1 %2").arg(formatNumber(toPrecipDisp(out->intensityMmh), 2)).arg(prSym), box);
         roInt->setReadOnly(true);
         form->addRow(tr("Catalog Outlet:"), catalogCombo_);
         form->addRow(tr("Nozzle:"), secondaryCatalogCombo_);

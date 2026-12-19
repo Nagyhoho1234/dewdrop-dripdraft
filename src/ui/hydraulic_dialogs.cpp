@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "hydraulic_dialogs.hpp"
+#include "number_locale.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -762,20 +763,18 @@ OutletDialog::OutletDialog(
     radiusEdit_->setObjectName(QStringLiteral("outletRadiusReadOnly"));
     radiusEdit_->setReadOnly(true);
     radiusEdit_->setText(QStringLiteral("%1 %2")
-                             .arg(irrigation::core::convertLength(
-                                      lastRadiusM_, irrigation::core::LengthUnit::Meter, units_.distance),
-                                  0, 'f', 2)
+                             .arg(formatNumber(irrigation::core::convertLength(
+                                      lastRadiusM_, irrigation::core::LengthUnit::Meter, units_.distance), 2))
                              .arg(dSym));
 
     intensityEdit_ = new QLineEdit(this);
     intensityEdit_->setObjectName(QStringLiteral("outletIntensityReadOnly"));
     intensityEdit_->setReadOnly(true);
     intensityEdit_->setText(QStringLiteral("%1 %2")
-                                .arg(irrigation::core::convertPrecipitation(
+                                .arg(formatNumber(irrigation::core::convertPrecipitation(
                                          lastIntensityMmh_,
                                          irrigation::core::PrecipitationUnit::MillimetersPerHour,
-                                         units_.precipitation),
-                                     0, 'f', 2)
+                                         units_.precipitation), 2))
                                 .arg(prSym));
 
     form->addRow(tr("Catalog Outlet:"), outletCombo_);
@@ -891,16 +890,14 @@ void OutletDialog::applyCouplingState(const irrigation::core::OutletCouplingStat
         irrigation::core::lengthUnitSymbol(units_.distance));
     const QString prSym = precipUnitLabel(units_.precipitation);
     radiusEdit_->setText(QStringLiteral("%1 %2")
-                             .arg(irrigation::core::convertLength(
-                                      lastRadiusM_, irrigation::core::LengthUnit::Meter, units_.distance),
-                                  0, 'f', 2)
+                             .arg(formatNumber(irrigation::core::convertLength(
+                                      lastRadiusM_, irrigation::core::LengthUnit::Meter, units_.distance), 2))
                              .arg(dSym));
     intensityEdit_->setText(QStringLiteral("%1 %2")
-                                .arg(irrigation::core::convertPrecipitation(
+                                .arg(formatNumber(irrigation::core::convertPrecipitation(
                                          lastIntensityMmh_,
                                          irrigation::core::PrecipitationUnit::MillimetersPerHour,
-                                         units_.precipitation),
-                                     0, 'f', 2)
+                                         units_.precipitation), 2))
                                 .arg(prSym));
 
     if (state.pressureOutsideRecommended) {
@@ -1239,7 +1236,7 @@ void TapeDialog::updateNominalSdrDisplay() {
         sdr = (100.0 / item->emitterSpacingM) * qEmitterLh;
     }
     lastNominalSdr_ = sdr;
-    nominalSdrLabel_->setText(tr("%1 L/h/100m").arg(sdr, 0, 'f', 1));
+    nominalSdrLabel_->setText(tr("%1 L/h/100m").arg(formatNumber(sdr, 1)));
 }
 
 void TapeDialog::onTapeChanged(int /*index*/) {
@@ -1720,11 +1717,10 @@ ObjectInfoDialog::ObjectInfoDialog(
                                : QString::number(static_cast<qulonglong>(summary.uid));
     const QString elevStr = summary.elevationM.has_value()
                                 ? QStringLiteral("%1 %2")
-                                      .arg(irrigation::core::convertLength(
+                                      .arg(formatNumber(irrigation::core::convertLength(
                                                *summary.elevationM,
                                                irrigation::core::LengthUnit::Meter,
-                                               units.distance),
-                                           0, 'f', 2)
+                                               units.distance), 2))
                                       .arg(dSym)
                                 : tr("N/A");
 
@@ -1736,17 +1732,17 @@ ObjectInfoDialog::ObjectInfoDialog(
                  makeVal(QString::number(static_cast<qulonglong>(summary.selectedCount)),
                          QStringLiteral("objInfoSelectedCount")));
     form->addRow(tr("Cumulative Length (2D):"),
-                 makeVal(QStringLiteral("%1 %2").arg(len2d, 0, 'f', 2).arg(dSym),
+                 makeVal(QStringLiteral("%1 %2").arg(formatNumber(len2d, 2)).arg(dSym),
                          QStringLiteral("objInfoLength2d")));
     form->addRow(tr("Cumulative Length (3D):"),
-                 makeVal(QStringLiteral("%1 %2").arg(len3d, 0, 'f', 2).arg(dSym),
+                 makeVal(QStringLiteral("%1 %2").arg(formatNumber(len3d, 2)).arg(dSym),
                          QStringLiteral("objInfoLength3d")));
     form->addRow(tr("Elevation:"), makeVal(elevStr, QStringLiteral("objInfoElevation")));
     form->addRow(tr("Cumulative Area:"),
-                 makeVal(QStringLiteral("%1 %2").arg(area, 0, 'f', 2).arg(aSym),
+                 makeVal(QStringLiteral("%1 %2").arg(formatNumber(area, 2)).arg(aSym),
                          QStringLiteral("objInfoArea")));
     form->addRow(tr("Nominal Flow:"),
-                 makeVal(QStringLiteral("%1 %2").arg(flow, 0, 'f', 2).arg(fSym),
+                 makeVal(QStringLiteral("%1 %2").arg(formatNumber(flow, 2)).arg(fSym),
                          QStringLiteral("objInfoFlow")));
     form->addRow(tr("Pipe Role:"),
                  makeVal(pipeRoleLabel(summary.pipeRole), QStringLiteral("objInfoPipeRole")));

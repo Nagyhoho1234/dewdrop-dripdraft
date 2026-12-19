@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "catalog_editor_window.hpp"
+#include "number_locale.hpp"
 #include "path_utils.hpp"
 
 #include <algorithm>
@@ -205,7 +206,7 @@ QString formatPortSummary(const QString& label, const ConnectionPort& port) {
              QString::fromStdString(port.matchingCode),
              genderLabel(port.gender),
              QString::fromStdString(port.connectionType),
-             QString::number(port.nominalDiameterMm, 'g', 5));
+             numberLocale().toString(port.nominalDiameterMm, 'g', 5));
 }
 
 QDoubleSpinBox* makeDoubleSpin(QWidget* parent,
@@ -265,8 +266,8 @@ void setTableRowForBase(QTableWidget* table,
     table->setItem(row, 2, new QTableWidgetItem(QString::fromStdString(b.warehouseCode)));
     table->setItem(row, 3, new QTableWidgetItem(QString::fromStdString(b.supplierCode)));
     table->setItem(row, 4, new QTableWidgetItem(QString::fromStdString(b.usageCode)));
-    table->setItem(row, 5, new QTableWidgetItem(QString::number(b.wholesaleCost, 'f', 2)));
-    table->setItem(row, 6, new QTableWidgetItem(QString::number(b.retailPrice, 'f', 2)));
+    table->setItem(row, 5, new QTableWidgetItem(formatNumber(b.wholesaleCost, 2)));
+    table->setItem(row, 6, new QTableWidgetItem(formatNumber(b.retailPrice, 2)));
 }
 
 // ---- Default multi-column sort orders per component group ([Order] first, then group key) ----
@@ -942,7 +943,7 @@ SqlCell cellQStr(const QString& s) {
 }
 
 SqlCell cellNum(double v) {
-    return SqlCell{true, v, QString::number(v, 'g', 10)};
+    return SqlCell{true, v, numberLocale().toString(v, 'g', 10)};
 }
 
 SqlCell cellInt(int v) {
@@ -3651,13 +3652,13 @@ void CatalogEditorWindow::refreshTable() {
                 itemTable_->setItem(row, 3,
                                     new QTableWidgetItem(QString::fromStdString(e.fittingType)));
                 itemTable_->setItem(row, 4,
-                                    new QTableWidgetItem(QString::number(e.maxAngleDeg, 'f', 1)));
+                                    new QTableWidgetItem(formatNumber(e.maxAngleDeg, 1)));
                 itemTable_->setItem(row, 5,
-                                    new QTableWidgetItem(QString::number(e.extraAllowancePct, 'f', 1)));
+                                    new QTableWidgetItem(formatNumber(e.extraAllowancePct, 1)));
                 itemTable_->setItem(
-                    row, 6, new QTableWidgetItem(QString::number(mToDisplayLen(e.roundingM), 'f', 3)));
+                    row, 6, new QTableWidgetItem(formatNumber(mToDisplayLen(e.roundingM), 3)));
                 itemTable_->setItem(
-                    row, 7, new QTableWidgetItem(QString::number(mToDisplayLen(e.rollLengthM), 'f', 2)));
+                    row, 7, new QTableWidgetItem(formatNumber(mToDisplayLen(e.rollLengthM), 2)));
             }
             break;
         }
@@ -3692,18 +3693,18 @@ void CatalogEditorWindow::refreshTable() {
                                                              ? tr("Retail")
                                                              : tr("Wholesale")));
                 itemTable_->setItem(row, 3,
-                                    new QTableWidgetItem(QString::number(e.multiplierA, 'f', 4)));
+                                    new QTableWidgetItem(formatNumber(e.multiplierA, 4)));
                 itemTable_->setItem(row, 4,
                                     new QTableWidgetItem(e.multiplierBEnabled
-                                                             ? QString::number(e.multiplierB, 'f', 4)
+                                                             ? formatNumber(e.multiplierB, 4)
                                                              : QStringLiteral("—")));
                 itemTable_->setItem(row, 5,
                                     new QTableWidgetItem(e.multiplierCEnabled
-                                                             ? QString::number(e.multiplierC, 'f', 4)
+                                                             ? formatNumber(e.multiplierC, 4)
                                                              : QStringLiteral("—")));
                 itemTable_->setItem(row, 6,
                                     new QTableWidgetItem(e.multiplierDEnabled
-                                                             ? QString::number(e.multiplierD, 'f', 4)
+                                                             ? formatNumber(e.multiplierD, 4)
                                                              : QStringLiteral("—")));
             }
             break;
@@ -3943,7 +3944,7 @@ void CatalogEditorWindow::refreshAssemblyEditor() {
         idItem->setFlags(idItem->flags() & ~Qt::ItemIsEditable);
         assemblyTable_->setItem(row, 1, idItem);
 
-        auto* qtyItem = new QTableWidgetItem(QString::number(member.quantity, 'g', 6));
+        auto* qtyItem = new QTableWidgetItem(numberLocale().toString(member.quantity, 'g', 6));
         assemblyTable_->setItem(row, 2, qtyItem);
 
         const QString usageStr =
@@ -3954,11 +3955,11 @@ void CatalogEditorWindow::refreshAssemblyEditor() {
 
         const double ws = childBase ? childBase->wholesaleCost * member.quantity : 0.0;
         const double rt = childBase ? childBase->retailPrice * member.quantity : 0.0;
-        auto* wsItem = new QTableWidgetItem(QString::number(ws, 'f', 2));
+        auto* wsItem = new QTableWidgetItem(formatNumber(ws, 2));
         wsItem->setFlags(wsItem->flags() & ~Qt::ItemIsEditable);
         assemblyTable_->setItem(row, 4, wsItem);
 
-        auto* rtItem = new QTableWidgetItem(QString::number(rt, 'f', 2));
+        auto* rtItem = new QTableWidgetItem(formatNumber(rt, 2));
         rtItem->setFlags(rtItem->flags() & ~Qt::ItemIsEditable);
         assemblyTable_->setItem(row, 5, rtItem);
     }
@@ -5207,10 +5208,10 @@ void CatalogEditorWindow::applyFittedCurveToSelected(const CurveFitResult& resul
     if (!optIdx.has_value()) {
         statusBar()->showMessage(
             tr("Curve fit calculated (A=%1, B=%2, C=%3, R\u00B2=%4). Select a matching item to apply.")
-                .arg(result.coeffA, 0, 'g', 5)
-                .arg(result.coeffB, 0, 'g', 5)
-                .arg(result.coeffC, 0, 'g', 5)
-                .arg(result.rSquared, 0, 'f', 4),
+                .arg(numberLocale().toString(result.coeffA, 'g', 5))
+                .arg(numberLocale().toString(result.coeffB, 'g', 5))
+                .arg(numberLocale().toString(result.coeffC, 'g', 5))
+                .arg(formatNumber(result.rSquared, 4)),
             kDefaultStatusMessageMs);
         return;
     }
@@ -6067,8 +6068,9 @@ void CatalogEditorWindow::onAssemblyTableCellChanged(int row, int column) {
     if (!grpItem || !qtyItem) {
         return;
     }
-    bool ok = false;
-    const double newQty = qtyItem->text().trimmed().toDouble(&ok);
+    const auto parsedQty = parseNumber(qtyItem->text());
+    const bool ok = parsedQty.has_value();
+    const double newQty = parsedQty.value_or(0.0);
     if (!ok || !std::isfinite(newQty) || newQty <= 0.0) {
         setError(ErrorCode::InvalidArgument,
                  tr("Assembly member quantity must be a positive number."));
@@ -7006,16 +7008,16 @@ void CatalogEditorWindow::refreshSubPane() {
         descItem->setFlags(descItem->flags() & ~Qt::ItemIsEditable);
         subPaneAssemblyTable_->setItem(row, 2, descItem);
 
-        auto* qtyItem = new QTableWidgetItem(QString::number(member.quantity, 'g', 6));
+        auto* qtyItem = new QTableWidgetItem(numberLocale().toString(member.quantity, 'g', 6));
         subPaneAssemblyTable_->setItem(row, 3, qtyItem);
 
         const double ws = childBase ? childBase->wholesaleCost * member.quantity : 0.0;
         const double rt = childBase ? childBase->retailPrice * member.quantity : 0.0;
-        auto* wsItem = new QTableWidgetItem(QString::number(ws, 'f', 2));
+        auto* wsItem = new QTableWidgetItem(formatNumber(ws, 2));
         wsItem->setFlags(wsItem->flags() & ~Qt::ItemIsEditable);
         subPaneAssemblyTable_->setItem(row, 4, wsItem);
 
-        auto* rtItem = new QTableWidgetItem(QString::number(rt, 'f', 2));
+        auto* rtItem = new QTableWidgetItem(formatNumber(rt, 2));
         rtItem->setFlags(rtItem->flags() & ~Qt::ItemIsEditable);
         subPaneAssemblyTable_->setItem(row, 5, rtItem);
     }
@@ -7039,8 +7041,9 @@ void CatalogEditorWindow::onSubPaneAssemblyCellChanged(int row, int column) {
     if (!grpItem || !qtyItem) {
         return;
     }
-    bool ok = false;
-    const double newQty = qtyItem->text().trimmed().toDouble(&ok);
+    const auto parsedQty = parseNumber(qtyItem->text());
+    const bool ok = parsedQty.has_value();
+    const double newQty = parsedQty.value_or(0.0);
     if (!ok || !std::isfinite(newQty) || newQty <= 0.0) {
         setError(ErrorCode::InvalidArgument,
                  tr("Assembly member quantity must be a positive number."));

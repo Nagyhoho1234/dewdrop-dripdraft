@@ -16,6 +16,9 @@
 
 namespace irrigation::core {
 
+// Largest entity UID that survives a JSON (IEEE double) round trip: 2^53 - 1.
+inline constexpr EntityId kMaxEntityId = (EntityId{1} << 53) - 1;
+
 inline constexpr std::uint32_t kCurrentProjectSchemaVersion = 1;
 
 enum class DesignSize {
@@ -161,7 +164,9 @@ struct Project {
     static Project createNew(UnitPreset preset = UnitPreset::Metric,
                              DesignSize size = DesignSize::Medium);
 
+    // Returns kInvalidEntityId when the UID space is exhausted (never wraps).
     EntityId allocateUid();
+    // Returns kInvalidEntityId (entity not added) when uid space is exhausted or uid > kMaxEntityId.
     EntityId addEntity(EntityVariant entity);
     [[nodiscard]] const EntityVariant* findEntity(EntityId id) const;
     [[nodiscard]] EntityVariant* findEntityMutable(EntityId id);

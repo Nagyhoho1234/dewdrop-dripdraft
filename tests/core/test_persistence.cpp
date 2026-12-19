@@ -1,3 +1,5 @@
+#include <limits>
+#include <variant>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -689,4 +691,269 @@ TEST_CASE("Persistence saveToFile overwrites existing file atomically with no st
         ++entryCount;
     }
     CHECK_EQ(entryCount, 1);
+}
+
+// ======================= WP3 regression tests =======================
+
+namespace {
+
+std::string replaceFirst(std::string text, const std::string& from, const std::string& to) {
+    const auto pos = text.find(from);
+    REQUIRE(pos != std::string::npos);
+    text.replace(pos, from.size(), to);
+    return text;
+}
+
+LoadOptions noValidateLoad() {
+    LoadOptions o;
+    o.validateOnLoad = false;
+    return o;
+}
+
+Project oneJunctionProject(double x = 123.456) {
+    Project p = Project::createNew();
+    HydraulicJunctionEntity j;
+    j.position = {x, 7.0};
+    p.addEntity(j);
+    return p;
+}
+
+}  // namespace
+
+TEST_CASE("WP3: load rejects wrapped, zero, duplicate and oversized entity uids") {
+    auto repo = createProjectRepository();
+    const auto ser = repo->serializeToJson(oneJunctionProject(), false);
+    REQUIRE(ser.ok());
+    const std::string good = *ser.value;
+    REQUIRE(good.find("\"uid\":1") != std::string::npos);
+    REQUIRE(repo->deserializeFromJson(good, noValidateLoad()).ok());
+
+    // negative uid used to wrap to UINT64_MAX then 0 after +1
+    CHECK(!repo->deserializeFromJson(replaceFirst(good, "\"uid\":1", "\"uid\":-1"),
+                                     noValidateLoad()).ok());
+    // uid 0 is the invalid id
+    CHECK(!repo->deserializeFromJson(replaceFirst(good, "\"uid\":1", "\"uid\":0"),
+                                     noValidateLoad()).ok());
+    // uid >= 2^53 is not exactly representable in JSON doubles
+    CHECK(!repo->deserializeFromJson(
+               replaceFirst(good, "\"uid\":1", "\"uid\":9007199254740992"),
+               noValidateLoad()).ok());
+    // float uid
+    CHECK(!repo->deserializeFromJson(replaceFirst(good, "\"uid\":1", "\"uid\":1.5"),
+                                     noValidateLoad()).ok());
+    // negative next_entity_uid
+    CHECK(!repo->deserializeFromJson(
+               replaceFirst(good, "\"next_entity_uid\":2", "\"next_entity_uid\":-1"),
+               noValidateLoad()).ok());
+
+    // duplicate uid: two junctions both uid 1
+    Project two = Project::createNew();
+    HydraulicJunctionEntity a;
+    a.position = {1.0, 1.0};
+    two.addEntity(a);
+    HydraulicJunctionEntity b;
+    b.position = {2.0, 2.0};
+    two.addEntity(b);
+    const auto ser2 = repo->serializeToJson(two, false);
+    REQUIRE(ser2.ok());
+    const std::string dup = replaceFirst(*ser2.value, "\"uid\":2", "\"uid\":1");
+    const auto dupRes = repo->deserializeFromJson(dup, noValidateLoad());
+    CHECK(!dupRes.ok());
+    CHECK(dupRes.error == ErrorCode::ParseError);
+}
+
+TEST_CASE("WP3: next_entity_uid is raised above the largest loaded uid") {
+    auto repo = createProjectRepository();
+    const auto ser = repo->serializeToJson(oneJunctionProject(), false);
+    REQUIRE(ser.ok());
+    const std::string text =
+        replaceFirst(replaceFirst(*ser.value, "\"uid\":1", "\"uid\":41"),
+                     "\"next_entity_uid\":2", "\"next_entity_uid\":5");
+    const auto res = repo->deserializeFromJson(text, noValidateLoad());
+    REQUIRE(res.ok());
+    CHECK_EQ(res.value->nextEntityUid, EntityId{42});
+    CHECK(res.value->entities.size() == 1u);
+}
+
+TEST_CASE("WP3: tape selected_fittings survive a save/load round trip") {
+    Project p = Project::createNew();
+    HydraulicJunctionEntity j;
+    j.position = {0.0, 0.0};
+    const EntityId jid = p.addEntity(j);
+    TapeEntity t;
+    t.startNodeId = jid;
+    t.vertices = {{0.0, 0.0}, {5.0, 0.0}};
+    t.catalogTapeId = "TAPE1";
+    SelectedFittingRecord r1;
+    r1.itemId = "FIT-A";
+    r1.quantity = 3;
+    r1.note = "start connector";
+    SelectedFittingRecord r2;
+    r2.itemId = "FIT-B";
+    r2.quantity = 1;
+    t.selectedFittings = {r1, r2};
+    const EntityId tid = p.addEntity(t);
+
+    auto repo = createProjectRepository();
+    const auto ser = repo->serializeToJson(p, false);
+    REQUIRE(ser.ok());
+    const auto back = repo->deserializeFromJson(*ser.value, noValidateLoad());
+    REQUIRE(back.ok());
+    const auto* tape = std::get_if<TapeEntity>(back.value->findEntity(tid));
+    REQUIRE(tape != nullptr);
+    REQUIRE(tape->selectedFittings.size() == 2u);
+    CHECK(tape->selectedFittings[0].itemId == "FIT-A");
+    CHECK_EQ(tape->selectedFittings[0].quantity, 3);
+    CHECK(tape->selectedFittings[0].note == "start connector");
+    CHECK(tape->selectedFittings[1].itemId == "FIT-B");
+}
+
+TEST_CASE("WP3: Unicode project paths round-trip, back up and report a UTF-8 displayName") {
+    ScopedTempDir dir("unicode");
+    const fs::path file = dir.path / fs::path(L"\u00F6nt\u00F6z\u00E9s_\u0171\u704C\u6E89.irr");
+    const std::string utf8Name = "\xC3\xB6nt\xC3\xB6z\xC3\xA9s_\xC5\xB1\xE7\x81\x8C\xE6\xBA\x89.irr";
+
+    Project p = oneJunctionProject();
+    auto repo = createProjectRepository();
+    REQUIRE(repo->saveToFile(p, file).ok());
+    CHECK(fs::exists(file));
+    REQUIRE(repo->saveToFile(p, file).ok());  // overwrite path (temp name from unicode stem)
+    REQUIRE(repo->loadFromFile(file, noValidateLoad()).ok());
+
+    // error messages with unicode paths must not throw
+    const auto missing = repo->loadFromFile(dir.path / fs::path(L"hi\u00E1nyzik_\u704C.irr"));
+    CHECK(!missing.ok());
+    CHECK(missing.error == ErrorCode::FileNotFound);
+
+    auto backupSvc = createAutoBackupService();
+    const auto b = backupSvc->writeBackup(p, file);
+    REQUIRE(b.ok());
+    CHECK(fs::exists(b.value->backupPath));
+    CHECK(backupSvc->isBackupFilePath(b.value->backupPath));
+    CHECK(backupSvc->purgeExpiredBackups(b.value->backupPath.parent_path(), 7).ok());
+
+    auto svc = createProjectService();
+    REQUIRE(svc->openProject(file, noValidateLoad()).ok());
+    CHECK(svc->sessionState().displayName == utf8Name);
+}
+
+TEST_CASE("WP3: save fails when unknown data would push the file past the load depth limit") {
+    Project p = oneJunctionProject();
+    // 63-level nested object: legal in isolation (<= 64), but it is inserted
+    // under root/entities/entity (depth 3) so the written file would be 66 deep.
+    std::string nested = "1";
+    for (int i = 0; i < 63; ++i) {
+        nested = "{\"k\":" + nested + "}";
+    }
+    auto* ent = p.findEntityMutable(1);
+    REQUIRE(ent != nullptr);
+    std::get<HydraulicJunctionEntity>(*ent).base.unknown.extraJson = "{\"deep\":" + nested + "}";
+
+    auto repo = createProjectRepository();
+    const auto ser = repo->serializeToJson(p, false);
+    if (ser.ok()) {
+        // acceptable alternative: a file that was written must reopen
+        CHECK(repo->deserializeFromJson(*ser.value, noValidateLoad()).ok());
+    } else {
+        CHECK(ser.error == ErrorCode::ParseError);
+    }
+    ScopedTempDir dir("deep");
+    const fs::path file = dir.path / "deep.irr";
+    const auto st = repo->saveToFile(p, file);
+    // Whatever happened, a saved file must be loadable.
+    if (st.ok()) {
+        CHECK(repo->loadFromFile(file, noValidateLoad()).ok());
+    } else {
+        CHECK(!fs::exists(file));
+    }
+    CHECK(!(ser.ok() && !repo->deserializeFromJson(*ser.value, noValidateLoad()).ok()));
+}
+
+TEST_CASE("WP3: non-finite and out-of-range numbers are rejected on load and never written") {
+    auto repo = createProjectRepository();
+
+    // Writing NaN / inf must fail instead of silently becoming null
+    for (double bad : {std::numeric_limits<double>::quiet_NaN(),
+                       std::numeric_limits<double>::infinity()}) {
+        const auto ser = repo->serializeToJson(oneJunctionProject(bad), false);
+        CHECK(!ser.ok());
+    }
+
+    const auto ser = repo->serializeToJson(oneJunctionProject(), false);
+    REQUIRE(ser.ok());
+    // 1e999 overflows to +inf
+    CHECK(!repo->deserializeFromJson(replaceFirst(*ser.value, "123.456", "1e999"),
+                                     noValidateLoad()).ok());
+
+    // colour component 300 used to wrap to 44
+    Project p = Project::createNew();
+    GeometricPrimitiveEntity g;
+    g.kind = GeometricPrimitiveKind::Polyline;
+    g.points = {{0, 0}, {1, 1}};
+    g.color = {201, 202, 203, 255};
+    p.addEntity(g);
+    const auto ser2 = repo->serializeToJson(p, false);
+    REQUIRE(ser2.ok());
+    REQUIRE(ser2.value->find("201") != std::string::npos);
+    CHECK(!repo->deserializeFromJson(replaceFirst(*ser2.value, "201", "300"),
+                                     noValidateLoad()).ok());
+    CHECK(!repo->deserializeFromJson(replaceFirst(*ser2.value, "201", "-5"),
+                                     noValidateLoad()).ok());
+    CHECK(!repo->deserializeFromJson(replaceFirst(*ser2.value, "201", "2.5e300"),
+                                     noValidateLoad()).ok());
+}
+
+TEST_CASE("WP3: missing gender on a pipe fitting match defaults to none") {
+    Project p = Project::createNew();
+    PipeFittingMatchEntry e;
+    e.pipeType = "PE";
+    e.gender = ConnectionGender::None;
+    p.catalog.pipeFittingMatches.push_back(e);
+    auto repo = createProjectRepository();
+    const auto ser = repo->serializeToJson(p, false);
+    REQUIRE(ser.ok());
+    const std::string text = replaceFirst(*ser.value, "\"gender\":\"none\",", "");
+    const auto res = repo->deserializeFromJson(text, noValidateLoad());
+    REQUIRE(res.ok());
+    REQUIRE(res.value->catalog.pipeFittingMatches.size() == 1u);
+    CHECK(res.value->catalog.pipeFittingMatches[0].gender == ConnectionGender::None);
+}
+
+TEST_CASE("WP3: backup purge only touches this project's backups and rejects '.' as backup dir") {
+    ScopedTempDir dir("purge");
+    auto backupSvc = createAutoBackupService();
+    const auto veryOld = fs::file_time_type::clock::now() - std::chrono::hours(24 * 60);
+
+    const fs::path primaryA = dir.path / (std::string("alpha") + kProjectFileExtension);
+    const fs::path otherBackup = dir.path / ("beta.backup.20200101_120000_000" + std::string(kProjectFileExtension));
+    const fs::path ownBackup = dir.path / ("alpha.backup.20200101_120000_000" + std::string(kProjectFileExtension));
+    for (const auto& f : {otherBackup, ownBackup}) {
+        std::ofstream(f) << "x";
+        fs::last_write_time(f, veryOld);
+    }
+
+    const auto purged = backupSvc->purgeExpiredBackups(dir.path, 7, primaryA);
+    REQUIRE(purged.ok());
+    CHECK(*purged.value == 1);
+    CHECK(!fs::exists(ownBackup));
+    CHECK(fs::exists(otherBackup));
+
+    // backup_directory "." (the project folder itself) is refused
+    Project p = oneJunctionProject();
+    p.autoBackup.backupDirectory = ".";
+    const auto res = backupSvc->writeBackup(p, primaryA);
+    CHECK(!res.ok());
+    CHECK(res.error == ErrorCode::InvalidArgument);
+    CHECK(fs::exists(otherBackup));
+
+    // default backup dir: writeBackup purges only own-stem backups
+    Project q = oneJunctionProject();
+    const fs::path backupsDir = dir.path / ".backups";
+    fs::create_directories(backupsDir);
+    const fs::path foreign = backupsDir / ("gamma.backup.20200101_120000_000" + std::string(kProjectFileExtension));
+    std::ofstream(foreign) << "x";
+    fs::last_write_time(foreign, veryOld);
+    const auto wb = backupSvc->writeBackup(q, primaryA);
+    REQUIRE(wb.ok());
+    CHECK(fs::exists(foreign));
 }

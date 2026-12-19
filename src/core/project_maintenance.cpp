@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <functional>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -192,15 +193,28 @@ std::optional<EntityId> parseEntityIdStrict(std::string_view sv) {
         if (ch < '0' || ch > '9') {
             return std::nullopt;
         }
+        if (val > (kMaxEntityId - 9) / 10) {
+            return std::nullopt;  // would exceed the valid uid range (and never wraps)
+        }
         val = val * 10 + static_cast<std::uint64_t>(ch - '0');
     }
     return val;
 }
 
-void remapAutoLabelTargetIds(std::string& attrs,
-                             const std::map<EntityId, EntityId>& uidMap) {
+struct LabelRewrite {
+    bool isAutoLabel = false;
+    int targetsBefore = 0;  // parseable TARGET ids found
+    int targetsAfter = 0;   // ids left after rewriting
+};
+
+// Rewrites the TARGET= ids of an "AUTO_LABEL;TARGET=a,b;ORIG=x,y" attribute string.
+// `mapper` returns the new id for an old one, or nullopt to drop that target.
+LabelRewrite rewriteAutoLabelTargets(
+    std::string& attrs,
+    const std::function<std::optional<EntityId>(EntityId)>& mapper) {
+    LabelRewrite result;
     if (attrs.empty()) {
-        return;
+        return result;
     }
     std::vector<std::string> parts;
     std::size_t start = 0;
@@ -214,8 +228,9 @@ void remapAutoLabelTargetIds(std::string& attrs,
         start = semi + 1;
     }
     if (parts.empty() || toUpperAscii(trimAscii(parts[0])) != "AUTO_LABEL") {
-        return;
+        return result;
     }
+    result.isAutoLabel = true;
 
     bool changed = false;
     for (std::size_t i = 1; i < parts.size(); ++i) {
@@ -228,46 +243,80 @@ void remapAutoLabelTargetIds(std::string& attrs,
             continue;
         }
         const std::string val = parts[i].substr(eq + 1);
-        std::ostringstream oss;
+        std::vector<std::string> kept;
         std::size_t pos = 0;
-        bool first = true;
         while (pos <= val.size()) {
             const std::size_t comma = val.find(',', pos);
             const std::string tok = (comma == std::string::npos)
                                         ? val.substr(pos)
                                         : val.substr(pos, comma - pos);
-            if (!first) {
-                oss << ',';
-            }
-            first = false;
             if (const auto parsed = parseEntityIdStrict(tok); parsed.has_value()) {
-                if (const auto it = uidMap.find(*parsed); it != uidMap.end()) {
-                    oss << it->second;
-                    changed = true;
+                ++result.targetsBefore;
+                if (const auto mapped = mapper(*parsed); mapped.has_value()) {
+                    ++result.targetsAfter;
+                    kept.push_back(std::to_string(*mapped));
+                    if (*mapped != *parsed) {
+                        changed = true;
+                    }
                 } else {
-                    oss << *parsed;
+                    changed = true;  // target dropped
                 }
             } else {
-                oss << tok;
+                kept.push_back(tok);
             }
             if (comma == std::string::npos) {
                 break;
             }
             pos = comma + 1;
         }
-        parts[i] = parts[i].substr(0, eq + 1) + oss.str();
+        std::string joined;
+        for (std::size_t k = 0; k < kept.size(); ++k) {
+            if (k > 0) {
+                joined += ',';
+            }
+            joined += kept[k];
+        }
+        parts[i] = parts[i].substr(0, eq + 1) + joined;
     }
 
     if (changed) {
-        std::ostringstream out;
+        std::string out;
         for (std::size_t i = 0; i < parts.size(); ++i) {
             if (i > 0) {
-                out << ';';
+                out += ';';
             }
-            out << parts[i];
+            out += parts[i];
         }
-        attrs = out.str();
+        attrs = std::move(out);
     }
+    return result;
+}
+
+bool isAutoLabelPrimitive(const EntityVariant& ent) {
+    const auto* geo = std::get_if<GeometricPrimitiveEntity>(&ent);
+    return geo != nullptr && geo->styleName == "AUTO_LABEL";
+}
+
+// Drops label targets for which `exists` is false; returns the ids of labels that
+// had targets and now have none (orphans; the caller erases them).
+std::vector<EntityId> pruneLabelTargets(
+    Project& project, const std::function<bool(EntityId)>& exists) {
+    std::vector<EntityId> orphans;
+    for (auto& [id, ent] : project.entities) {
+        EntityBase& base = getEntityBaseMutable(ent);
+        const auto r = rewriteAutoLabelTargets(
+            base.userAttributes, [&](EntityId t) -> std::optional<EntityId> {
+                if (exists(t)) {
+                    return t;
+                }
+                return std::nullopt;
+            });
+        if (r.isAutoLabel && r.targetsBefore > 0 && r.targetsAfter == 0 &&
+            isAutoLabelPrimitive(ent)) {
+            orphans.push_back(id);
+        }
+    }
+    return orphans;
 }
 
 class ProjectMaintenanceEngine final : public IProjectMaintenanceEngine {
@@ -436,7 +485,14 @@ public:
                     if (auto* pipe = std::get_if<PipeEntity>(&ent)) {
                         pipe->startNodeId = resolveSurvivor(pipe->startNodeId);
                         pipe->endNodeId = resolveSurvivor(pipe->endNodeId);
+                    } else if (auto* tape = std::get_if<TapeEntity>(&ent)) {
+                        tape->startNodeId = resolveSurvivor(tape->startNodeId);
                     }
+                    rewriteAutoLabelTargets(
+                        getEntityBaseMutable(ent).userAttributes,
+                        [&](EntityId t) -> std::optional<EntityId> {
+                            return resolveSurvivor(t);
+                        });
                 }
                 for (EntityId victim : removedNodes) {
                     project.entities.erase(victim);
@@ -608,6 +664,24 @@ public:
             }
         }
 
+        // 7a. Repair broken paired-entity links (§14.1 step 8): Entity <-> Automatic Label.
+        // Drop label targets that no longer exist; erase labels left without any target.
+        {
+            const auto orphans = pruneLabelTargets(
+                project, [&](EntityId t) { return project.findEntity(t) != nullptr; });
+            for (EntityId id : orphans) {
+                project.entities.erase(id);
+                ++report.orphanLabelsRemoved;
+                Diagnostic d;
+                d.severity = DiagnosticSeverity::Warning;
+                d.code = ErrorCode::TopologicalViolation;
+                d.ruleId = "REPAIR-ORPHAN-LABEL";
+                d.message = "Removed automatic label whose target entities no longer exist (UID " +
+                            std::to_string(id) + ").";
+                report.diagnostics.push_back(std::move(d));
+            }
+        }
+
         // 7b. Coordinate span diagnostics (METHODS_AND_ALGORITHMS.md §10 #1 & §14 #2).
         appendSpanDiagnostics(project, report.diagnostics);
 
@@ -654,6 +728,18 @@ public:
         CompressReport report;
         report.previousNextUid = project.nextEntityUid;
 
+        // Labels whose targets no longer exist must not survive compaction: their stale ids
+        // could otherwise alias a different entity after renumbering.
+        std::vector<EntityId> deleted;
+        {
+            const auto orphans = pruneLabelTargets(
+                project, [&](EntityId t) { return project.findEntity(t) != nullptr; });
+            for (EntityId id : orphans) {
+                project.entities.erase(id);
+                deleted.push_back(id);
+            }
+        }
+
         // std::map orders existing EntityIds in ascending order.
         EntityId nextId = 1;
         for (const auto& [oldId, ent] : project.entities) {
@@ -661,6 +747,7 @@ public:
             report.uidMap[oldId] = nextId++;
         }
 
+        // Unmapped (dangling) references become "no reference" instead of keeping a stale id.
         auto remap = [&](EntityId oldId) -> EntityId {
             if (oldId == kInvalidEntityId) {
                 return kInvalidEntityId;
@@ -668,7 +755,7 @@ public:
             if (const auto it = report.uidMap.find(oldId); it != report.uidMap.end()) {
                 return it->second;
             }
-            return oldId;
+            return kInvalidEntityId;
         };
 
         std::map<EntityId, EntityVariant> compacted;
@@ -676,7 +763,11 @@ public:
             const EntityId newId = report.uidMap[oldId];
             EntityBase& base = getEntityBaseMutable(ent);
             base.uid = newId;
-            remapAutoLabelTargetIds(base.userAttributes, report.uidMap);
+            rewriteAutoLabelTargets(
+                base.userAttributes, [&](EntityId t) -> std::optional<EntityId> {
+                    const EntityId m = remap(t);
+                    return m == kInvalidEntityId ? std::nullopt : std::optional<EntityId>(m);
+                });
 
             if (auto* pipe = std::get_if<PipeEntity>(&ent)) {
                 pipe->startNodeId = remap(pipe->startNodeId);
@@ -693,7 +784,12 @@ public:
         project.entities = std::move(compacted);
         for (auto& diag : project.lastDesignDiagnostics) {
             if (diag.entityId.has_value()) {
-                *diag.entityId = remap(*diag.entityId);
+                const EntityId m = remap(*diag.entityId);
+                if (m == kInvalidEntityId) {
+                    diag.entityId.reset();  // refers to a deleted entity
+                } else {
+                    *diag.entityId = m;
+                }
             }
         }
 
@@ -701,6 +797,15 @@ public:
         report.entitiesCompacted = static_cast<int>(project.entities.size());
         report.newNextUid = nextId;
         std::vector<Diagnostic> spanDiags;
+        for (EntityId id : deleted) {
+            Diagnostic d;
+            d.severity = DiagnosticSeverity::Warning;
+            d.code = ErrorCode::TopologicalViolation;
+            d.ruleId = "COMPRESS-ORPHAN-LABEL";
+            d.message = "Removed automatic label whose target entities no longer exist (old UID " +
+                        std::to_string(id) + ").";
+            spanDiags.push_back(std::move(d));
+        }
         appendSpanDiagnostics(project, spanDiags);
         return Result<CompressReport>::success(std::move(report), std::move(spanDiags));
     }

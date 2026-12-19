@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "irrigation/contracts/project_service.hpp"
+#include "utf8_text.hpp"
 
 #include <algorithm>
 #include <type_traits>
@@ -227,7 +228,7 @@ public:
 
     ProjectSessionState sessionState() const override {
         ProjectSessionState state;
-        state.displayName = filePath_.has_value() ? filePath_->filename().string()
+        state.displayName = filePath_.has_value() ? utf8::pathToUtf8(filePath_->filename())
                                                   : project_.metadata.projectName;
         state.filePath = filePath_;
         state.dirty = dirty_;

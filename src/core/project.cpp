@@ -19,6 +19,12 @@ Project Project::createNew(UnitPreset preset, DesignSize size) {
 }
 
 EntityId Project::allocateUid() {
+    if (nextEntityUid == kInvalidEntityId) {
+        nextEntityUid = 1;
+    }
+    if (nextEntityUid > kMaxEntityId) {
+        return kInvalidEntityId;
+    }
     return nextEntityUid++;
 }
 
@@ -26,6 +32,11 @@ EntityId Project::addEntity(EntityVariant entity) {
     EntityBase& base = getEntityBaseMutable(entity);
     if (base.uid == kInvalidEntityId) {
         base.uid = allocateUid();
+        if (base.uid == kInvalidEntityId) {
+            return kInvalidEntityId;
+        }
+    } else if (base.uid > kMaxEntityId) {
+        return kInvalidEntityId;
     } else if (base.uid >= nextEntityUid) {
         nextEntityUid = base.uid + 1;
     }

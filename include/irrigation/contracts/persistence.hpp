@@ -62,9 +62,12 @@ public:
         const Project& project,
         const std::filesystem::path& primaryFilePath) const = 0;
 
+    // When primaryFilePath is non-empty only backups of that project (same stem) are purged;
+    // when empty every well-formed backup file in backupDir is considered (legacy behaviour).
     [[nodiscard]] virtual Result<int> purgeExpiredBackups(
         const std::filesystem::path& backupDir,
-        int retentionDays) const = 0;
+        int retentionDays,
+        const std::filesystem::path& primaryFilePath = {}) const = 0;
 
     [[nodiscard]] virtual bool isBackupFilePath(
         const std::filesystem::path& filePath) const = 0;

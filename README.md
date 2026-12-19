@@ -11,6 +11,7 @@
 </p>
 
 <p align="center">
+  <a href="https://doi.org/10.5281/zenodo.25427801"><img alt="DOI" src="https://zenodo.org/badge/DOI/10.5281/zenodo.25427801.svg"></a>
   <a href="https://github.com/Nagyhoho1234/dewdrop-dripdraft/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/Nagyhoho1234/dewdrop-dripdraft"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg"></a>
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C.svg">
@@ -59,16 +60,20 @@ Requires C++20, CMake 3.24+, Qt 6 (`Core`, `Gui`, `Widgets`, `Svg`, `SvgWidgets`
 
 Metadata for academic citation and Zenodo archiving is provided in [CITATION.cff](CITATION.cff) and [.zenodo.json](.zenodo.json).
 
-> **Zenodo archiving:** Enable the repository in [Zenodo → GitHub](https://zenodo.org/account/settings/github/) to mint a persistent DOI on future releases. Once minted, add your DOI badge here.
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25427801.svg)](https://doi.org/10.5281/zenodo.25427801)
+
+> Fehér, Z. Z. (2026). *Dewdrop DripDraft: Cross-platform Agricultural Irrigation CAD and Hydraulic Design Desktop Application* (Version 1.0.1) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.25427801
 
 ```bibtex
 @software{feher2026dewdrop,
-  author  = {Fehér, Zsolt Zoltán},
-  title   = {Dewdrop DripDraft},
-  version = {1.0.1},
-  year    = {2026},
-  license = {GPL-3.0-or-later},
-  url     = {https://github.com/Nagyhoho1234/dewdrop-dripdraft}
+  author    = {Fehér, Zsolt Zoltán},
+  title     = {Dewdrop DripDraft: Cross-platform Agricultural Irrigation CAD and Hydraulic Design Desktop Application},
+  version   = {1.0.1},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25427801},
+  license   = {GPL-3.0-or-later},
+  url       = {https://doi.org/10.5281/zenodo.25427801}
 }
 ```
 

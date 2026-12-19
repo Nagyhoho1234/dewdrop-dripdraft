@@ -258,8 +258,17 @@ Result<CurveFitResult> fitOutletPowerWithFallback(const std::vector<DataPoint>& 
             sumY += p.y;
         }
         const double meanY = sumY / static_cast<double>(points.size());
-        std::vector<double> constHats(points.size(), meanY);
-        const double constR2 = computeRSquared(points, constHats);
+        // The centred R^2 of a horizontal line is identically 0, so the line could never beat
+        // the 90% bar. Per METHODS 2.3 item 5 the horizontal fit uses an uncentred metric:
+        // R^2_line = 1 - sum((y - Ybar)^2) / sum(y^2).
+        double sseLine = 0.0;
+        double sumSq = 0.0;
+        for (const auto& p : points) {
+            const double d = p.y - meanY;
+            sseLine += d * d;
+            sumSq += p.y * p.y;
+        }
+        const double constR2 = (sumSq > kZeroThreshold) ? 1.0 - sseLine / sumSq : 0.0;
 
         if (constR2 > kMinRSquaredForOk || constR2 > pf.rSquared) {
             res.coeffA = meanY;

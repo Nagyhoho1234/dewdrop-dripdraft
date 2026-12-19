@@ -529,7 +529,8 @@ void addPolyEdges(EntityGeometry& g, const std::vector<Point2D>& pts, bool close
         const double d2 = dist(c.center, {box.max.x, box.max.y});
         const double d3 = dist(c.center, {box.min.x, box.max.y});
         const double maxCornerDist = std::max({d0, d1, d2, d3});
-        return maxCornerDist >= c.radius - kEps || box.contains(c.center);
+        // A box lying strictly inside a larger circle (even around its centre) is not crossed.
+        return maxCornerDist >= c.radius - kEps;
     }
     const Point2D corners[4] = {
         {box.min.x, box.min.y},
@@ -698,14 +699,13 @@ public:
                 }
             }
             if (!hit && g.circleArc.has_value()) {
-                if (pointInPolygon(g.circleArc->center, polygon)) {
-                    hit = true;
-                } else {
-                    for (std::size_t i = 0; i < polygon.size(); ++i) {
-                        if (!intersectSegWithCircleArc(polygon[i], polygon[(i + 1) % polygon.size()], *g.circleArc).empty()) {
-                            hit = true;
-                            break;
-                        }
+                // Crossing selection: the lasso must touch the curve itself. A circle that merely
+                // encloses the lasso (centre inside) is not selected; one entirely inside it
+                // is already caught by its circumference sample points above.
+                for (std::size_t i = 0; i < polygon.size(); ++i) {
+                    if (!intersectSegWithCircleArc(polygon[i], polygon[(i + 1) % polygon.size()], *g.circleArc).empty()) {
+                        hit = true;
+                        break;
                     }
                 }
             }
@@ -844,13 +844,25 @@ std::vector<EntityId> deduplicateIds(const std::vector<EntityId>& ids) {
 
 Status rejectIfAnyHydraulic(const Project& project, const std::vector<EntityId>& ids, const char* opName,
                             bool allowTape = false) {
+    // REQ-CMD-011: copies must not reuse connected hydraulic objects. A tape is "connected"
+    // while its startNodeId refers to an existing node; a copy would stay attached to the
+    // original node while its geometry moved away. Free (unattached) tapes may be copied.
     for (EntityId id : ids) {
         const EntityVariant* ent = project.findEntity(id);
         if (!ent) {
             return Status::failure(ErrorCode::NotFound, "Entity not found: " + std::to_string(id));
         }
         const EntityType t = getEntityType(*ent);
-        if (isHydraulicType(t) && !(allowTape && t == EntityType::Tape)) {
+        if (allowTape && t == EntityType::Tape) {
+            const auto& tape = std::get<TapeEntity>(*ent);
+            if (tape.startNodeId != kInvalidEntityId && project.findEntity(tape.startNodeId)) {
+                return Status::failure(ErrorCode::ValidationFailed,
+                                       std::string(opName) +
+                                           " is not permitted on a tape connected to a hydraulic node.");
+            }
+            continue;
+        }
+        if (isHydraulicType(t)) {
             return Status::failure(ErrorCode::ValidationFailed,
                                    std::string(opName) + " is not permitted on hydraulic entities.");
         }
@@ -984,7 +996,14 @@ void mirrorEntityInPlace(EntityVariant& ent, const Point2D& axisA, const Point2D
                     }
                 }
             } else if constexpr (std::is_same_v<T, RasterImageEntity>) {
-                e.origin = mirrorPoint(e.origin, axisA, unitDir);
+                // The rectangle spans origin + [0,w] x [0,h] in a frame rotated by rotationDeg.
+                // Mirroring maps the local x axis to angle (2a - rot) and reverses the local y
+                // axis, so the mirrored rectangle's lower-left corner is the image of the
+                // ORIGINAL TOP-LEFT corner (origin + h * local-y), not of the original origin.
+                const double rotRad = degToRad(e.rotationDeg);
+                const Point2D topLeft{e.origin.x - e.heightM * std::sin(rotRad),
+                                      e.origin.y + e.heightM * std::cos(rotRad)};
+                e.origin = mirrorPoint(topLeft, axisA, unitDir);
                 e.rotationDeg = normalizeAngleDeg(2.0 * axisAngleDeg - e.rotationDeg);
                 e.flipVertical = !e.flipVertical;
             }
@@ -1033,8 +1052,24 @@ public:
             } else if (const auto* wire = std::get_if<WireEntity>(ent)) {
                 toMove.insert(wire->startNodeId);
                 toMove.insert(wire->endNodeId);
+            } else if (const auto* tape = std::get_if<TapeEntity>(ent)) {
+                // Like a pipe, a moved tape drags its feed node (topology-preserving move).
+                toMove.insert(id);
+                if (tape->startNodeId != kInvalidEntityId) {
+                    toMove.insert(tape->startNodeId);
+                }
             } else {
                 toMove.insert(id);
+            }
+        }
+        // Tapes that are not themselves moving but start at a moving node follow it:
+        // their first vertex is the inlet and must stay on the node (the rest stays put).
+        std::vector<EntityId> followingTapes;
+        for (const auto& [uid, ent] : project.entities) {
+            if (const auto* tape = std::get_if<TapeEntity>(&ent)) {
+                if (!toMove.contains(uid) && toMove.contains(tape->startNodeId)) {
+                    followingTapes.push_back(uid);
+                }
             }
         }
         // Collect pipes being stretched (exactly one endpoint moving) so their auto-labels
@@ -1053,6 +1088,14 @@ public:
         for (EntityId id : toMove) {
             if (EntityVariant* ent = project.findEntityMutable(id)) {
                 translateEntityInPlace(*ent, delta);
+            }
+        }
+        for (EntityId tid : followingTapes) {
+            if (auto* tape = std::get_if<TapeEntity>(project.findEntityMutable(tid))) {
+                if (!tape->vertices.empty()) {
+                    tape->vertices.front().x += delta.x;
+                    tape->vertices.front().y += delta.y;
+                }
             }
         }
 
@@ -1208,6 +1251,27 @@ public:
                     for (auto& pt : e.points) scalePtAround(pt);
                     const double absX = std::abs(scaleX);
                     const double absY = std::abs(scaleY);
+                    // A negative factor reflects about the anchor: angular quantities change.
+                    const bool flipX = scaleX < 0.0;
+                    const bool flipY = scaleY < 0.0;
+                    if (flipX || flipY) {
+                        const double sx = flipX ? -1.0 : 1.0;
+                        const double sy = flipY ? -1.0 : 1.0;
+                        if (e.kind == GeometricPrimitiveKind::Arc) {
+                            const double sRad = degToRad(e.startAngleDeg);
+                            e.startAngleDeg = normalizeAngleDeg(
+                                radToDeg(std::atan2(sy * std::sin(sRad), sx * std::cos(sRad))));
+                            if (flipX != flipY) {
+                                e.includedAngleDeg = -e.includedAngleDeg;
+                            }
+                        } else if (e.kind == GeometricPrimitiveKind::Ellipse ||
+                                   e.kind == GeometricPrimitiveKind::Text ||
+                                   e.kind == GeometricPrimitiveKind::Symbol) {
+                            const double rRad = degToRad(e.rotationDeg);
+                            e.rotationDeg = normalizeAngleDeg(
+                                radToDeg(std::atan2(sy * std::sin(rRad), sx * std::cos(rRad))));
+                        }
+                    }
                     if (e.kind == GeometricPrimitiveKind::Circle || e.kind == GeometricPrimitiveKind::Arc) {
                         e.radiusA *= (std::abs(absX - absY) < kEps ? absX : 0.5 * (absX + absY));
                     } else if (e.kind == GeometricPrimitiveKind::Ellipse ||

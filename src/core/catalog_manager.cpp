@@ -16,6 +16,8 @@
 #include <utility>
 #include <vector>
 
+#include "utf8_text.hpp"
+
 namespace irrigation::core {
 
 namespace {
@@ -137,22 +139,20 @@ std::string makeUniqueDescription(const std::string& original,
     while (existing.contains(candidate)) {
         candidate.push_back('~');
     }
-    // Respect catalog description length cap (40 chars) if exceeded.
-    if (candidate.size() > 40) {
+    // Respect catalog description length cap (40 code points, never split a UTF-8 sequence).
+    constexpr std::size_t kMaxChars = 40;
+    if (utf8::codePointCount(candidate) > kMaxChars) {
         std::size_t tildes = 0;
         for (auto it = candidate.rbegin(); it != candidate.rend() && *it == '~'; ++it) {
             ++tildes;
         }
-        const std::size_t maxPrefix = (tildes < 40) ? (40 - tildes) : 0;
-        std::string prefix = original.substr(0, maxPrefix);
-        candidate = prefix + std::string(tildes, '~');
-        while (existing.contains(candidate) && maxPrefix > 0) {
-            prefix.pop_back();
-            candidate = prefix + "~" + std::string(tildes, '~');
-            ++tildes;
-            if (prefix.empty()) {
+        for (;;) {
+            const std::size_t maxPrefix = (tildes < kMaxChars) ? (kMaxChars - tildes) : 0;
+            candidate = utf8::truncateUtf8(original, maxPrefix) + std::string(tildes, '~');
+            if (!existing.contains(candidate) || maxPrefix == 0) {
                 break;
             }
+            ++tildes;
         }
     }
     return candidate;

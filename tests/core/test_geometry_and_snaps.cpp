@@ -465,3 +465,38 @@ TEST_CASE("GeometricPrimitiveEntity new M3 fields round-trip through JSON persis
     CHECK_NEAR(legacyEnt->textHeightM, 0.25, 1e-9);
     CHECK_EQ(legacyEnt->zOrder, 0);
 }
+
+TEST_CASE("WP7: circumcircle keeps sub-millimetre precision at survey coordinates") {
+    // Circle centre (650000, 5250000), R = 0.25 m; all points exactly representable.
+    const double cx = 650000.0;
+    const double cy = 5250000.0;
+    auto c3 = makeCircle3Point({cx + 0.25, cy}, {cx, cy + 0.25}, {cx - 0.25, cy});
+    REQUIRE(c3.points.size() == 1);
+    CHECK_NEAR(c3.points[0].x, cx, 1e-9);
+    CHECK_NEAR(c3.points[0].y, cy, 1e-9);
+    CHECK_NEAR(c3.radiusA, 0.25, 1e-9);
+
+    // Arc through the same three points (start, mid, end): counter-clockwise 180 deg.
+    auto arc = makeArcStartMidEnd({cx + 0.25, cy}, {cx, cy + 0.25}, {cx - 0.25, cy});
+    REQUIRE(arc.points.size() == 1);
+    CHECK_NEAR(arc.points[0].x, cx, 1e-9);
+    CHECK_NEAR(arc.points[0].y, cy, 1e-9);
+    CHECK_NEAR(arc.radiusA, 0.25, 1e-9);
+    CHECK_NEAR(arc.includedAngleDeg, 180.0, 1e-6);
+}
+
+TEST_CASE("WP7: number parsing is strict and accepts explicit plus / exponent forms") {
+    const UnitSettings metric = UnitSettings::fromPreset(UnitPreset::Metric);
+    auto c = parseCoordinatePair("+1.5, -2e1", metric);
+    REQUIRE(c.has_value());
+    CHECK_NEAR(c->x, 1.5, 1e-12);
+    CHECK_NEAR(c->y, -20.0, 1e-12);
+    auto d = parseCoordinatePair(".5;5.", metric);
+    REQUIRE(d.has_value());
+    CHECK_NEAR(d->x, 0.5, 1e-12);
+    CHECK_NEAR(d->y, 5.0, 1e-12);
+    CHECK(!parseCoordinatePair("+-1,2", metric).has_value());
+    CHECK(!parseCoordinatePair("0x10,2", metric).has_value());
+    CHECK(!parseCoordinatePair("1e999,2", metric).has_value());
+    CHECK(!parseCoordinatePair("1.5abc,2", metric).has_value());
+}

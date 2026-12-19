@@ -47,7 +47,9 @@ TEST_CASE("CurveFit outlet flow constant PC n=0 and fallback") {
     CHECK(!resConst.value->lowRSquaredWarning);
 
     // Strongly non-power data where log-log fit has power r^2 < 0 in original y-space:
-    // horizontal constant fallback (r^2 == 0) is strictly better and must be selected.
+    // horizontal constant fallback is strictly better and must be selected. The horizontal
+    // fit uses the uncentred metric (METHODS 2.3 item 5): hand value
+    // 1 - sum((y-25.75)^2)/sum(y^2) = 1 - 7350.75/10003 = 2652.25/10003.
     std::vector<DataPoint> badPower = {
         {1.0, 1.0}, {2.0, 100.0}, {3.0, 1.0}, {4.0, 1.0}
     };
@@ -56,19 +58,33 @@ TEST_CASE("CurveFit outlet flow constant PC n=0 and fallback") {
     CHECK(resFallback.value->usedConstantFallback);
     CHECK_NEAR(resFallback.value->coeffA, 25.75, 1e-6);
     CHECK_NEAR(resFallback.value->coeffB, 0.0, 1e-6);
-    CHECK_NEAR(resFallback.value->rSquared, 0.0, 1e-9);
+    CHECK_NEAR(resFallback.value->rSquared, 2652.25 / 10003.0, 1e-9);
     CHECK(resFallback.value->lowRSquaredWarning);
     CHECK(!resFallback.value->warningMessage.empty());
 
-    // Noisy flat data with low R^2 emits warning.
+    // Noisy flat data (a pressure-compensating emitter): the power fit has low centred R^2,
+    // but the horizontal line (n = 0) must be selected with the uncentred metric.
+    // mean = 50/5 = 10.0; sum((y-10)^2) = 0.04+0.04+0.01+0.01+0 = 0.10;
+    // sum(y^2) = 104.04+96.04+102.01+98.01+100 = 500.10; R^2_line = 1 - 0.10/500.10.
     std::vector<DataPoint> noisyFlat = {
         {10.0, 10.2}, {15.0, 9.8}, {20.0, 10.1}, {25.0, 9.9}, {30.0, 10.0}
     };
     auto resNoisy = fitter->fitOutletFlow(noisyFlat);
     REQUIRE(resNoisy.ok());
-    CHECK(resNoisy.value->rSquared < 0.90);
-    CHECK(resNoisy.value->lowRSquaredWarning);
-    CHECK(!resNoisy.value->warningMessage.empty());
+    CHECK(resNoisy.value->usedConstantFallback);
+    CHECK_NEAR(resNoisy.value->coeffA, 10.0, 1e-9);
+    CHECK_NEAR(resNoisy.value->coeffB, 0.0, 1e-12);
+    CHECK_NEAR(resNoisy.value->rSquared, 1.0 - 0.10 / 500.10, 1e-9);
+    CHECK(!resNoisy.value->lowRSquaredWarning);
+
+    // Genuinely scattered data: both fits poor -> warning is still emitted.
+    std::vector<DataPoint> scattered = {
+        {1.0, 1.0}, {2.0, 100.0}, {3.0, 1.0}, {4.0, 1.0}
+    };
+    auto resScattered = fitter->fitOutletRadius(scattered);
+    REQUIRE(resScattered.ok());
+    CHECK(resScattered.value->lowRSquaredWarning);
+    CHECK(!resScattered.value->warningMessage.empty());
 }
 
 TEST_CASE("CurveFit outlet radius exact recovery") {

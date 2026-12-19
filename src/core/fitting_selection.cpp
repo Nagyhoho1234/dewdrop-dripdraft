@@ -23,6 +23,7 @@
 #include "irrigation/contracts/catalog.hpp"
 #include "irrigation/contracts/hydraulics_models.hpp"
 #include "irrigation/contracts/number_format.hpp"
+#include "node_topology.hpp"
 
 namespace irrigation::core {
 
@@ -281,6 +282,8 @@ struct Solution {
     std::vector<SelectedFittingRecord> records;
     // Unit price of each distinct item (needed to re-cost a truncated list).
     std::vector<std::pair<CatalogItemId, double>> unitPrices;
+    // Distinct items that are assemblies (needed to re-count a truncated list).
+    std::vector<CatalogItemId> assemblyItems;
     double totalCost = 0.0;
     int totalElements = 0;
     int assemblyCount = 0;
@@ -293,6 +296,9 @@ struct Solution {
         totalElements += qty;
         if (isAssembly) {
             assemblyCount += qty;
+            if (!isAssemblyItem(id)) {
+                assemblyItems.push_back(id);
+            }
         }
         for (auto& rec : records) {
             if (rec.itemId == id) {
@@ -311,6 +317,11 @@ struct Solution {
         totalCost += other.totalCost;
         totalElements += other.totalElements;
         assemblyCount += other.assemblyCount;
+        for (const auto& id : other.assemblyItems) {
+            if (!isAssemblyItem(id)) {
+                assemblyItems.push_back(id);
+            }
+        }
         for (const auto& rec : other.records) {
             bool merged = false;
             for (auto& dst : records) {
@@ -327,6 +338,10 @@ struct Solution {
         }
     }
 
+    [[nodiscard]] bool isAssemblyItem(const CatalogItemId& id) const {
+        return std::find(assemblyItems.begin(), assemblyItems.end(), id) != assemblyItems.end();
+    }
+
     [[nodiscard]] double unitPriceOf(const CatalogItemId& id) const {
         for (const auto& [pid, price] : unitPrices) {
             if (pid == id) {
@@ -337,7 +352,7 @@ struct Solution {
     }
 
     // Keeps only the first maxRecords distinct items and re-costs the solution so
-    // totalCost matches the records actually retained.
+    // totalCost, totalElements and assemblyCount match the records actually retained.
     void truncate(std::size_t maxRecords) {
         if (records.size() <= maxRecords) {
             return;
@@ -345,9 +360,13 @@ struct Solution {
         records.resize(maxRecords);
         totalCost = 0.0;
         totalElements = 0;
+        assemblyCount = 0;
         for (const auto& rec : records) {
             totalCost += unitPriceOf(rec.itemId) * static_cast<double>(rec.quantity);
             totalElements += rec.quantity;
+            if (isAssemblyItem(rec.itemId)) {
+                assemblyCount += rec.quantity;
+            }
         }
     }
 
@@ -1024,6 +1043,10 @@ int stripCollinearJunctions(Project& project) {
             }
             project.entities.erase(pBId);
             project.entities.erase(jId);
+            // Labels follow the merge: pipeB's become pipeA's; the junction's are dropped
+            // (a label left without targets is removed).
+            topology::remapLabelTarget(project, pBId, pAId);
+            topology::remapLabelTarget(project, jId, std::nullopt);
             ++stripped;
             progress = true;
             break;

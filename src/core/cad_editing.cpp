@@ -1011,6 +1011,110 @@ void mirrorEntityInPlace(EntityVariant& ent, const Point2D& axisA, const Point2D
         ent);
 }
 
+// Entities a topology-preserving Move/Rotate transforms: a pipe or wire moves its end
+// nodes, a tape moves itself and its feed node, anything else moves itself.
+Status collectRigidTransformSet(const Project& project,
+                                const std::vector<EntityId>& ids,
+                                std::unordered_set<EntityId>& out) {
+    for (EntityId id : ids) {
+        const EntityVariant* ent = project.findEntity(id);
+        if (!ent) {
+            return Status::failure(ErrorCode::NotFound, "Entity not found: " + std::to_string(id));
+        }
+        if (const auto* pipe = std::get_if<PipeEntity>(ent)) {
+            out.insert(pipe->startNodeId);
+            out.insert(pipe->endNodeId);
+        } else if (const auto* wire = std::get_if<WireEntity>(ent)) {
+            out.insert(wire->startNodeId);
+            out.insert(wire->endNodeId);
+        } else if (const auto* tape = std::get_if<TapeEntity>(ent)) {
+            out.insert(id);
+            if (tape->startNodeId != kInvalidEntityId) {
+                out.insert(tape->startNodeId);
+            }
+        } else {
+            out.insert(id);
+        }
+    }
+    return Status::success();
+}
+
+// Tapes that are not transformed themselves but start at a transformed node: their first
+// vertex is the inlet and must follow the node (the rest of the tape stays put).
+std::vector<EntityId> tapesFollowingNodes(const Project& project,
+                                          const std::unordered_set<EntityId>& transformed) {
+    std::vector<EntityId> out;
+    for (const auto& [uid, ent] : project.entities) {
+        if (const auto* tape = std::get_if<TapeEntity>(&ent)) {
+            if (!transformed.contains(uid) && transformed.contains(tape->startNodeId)) {
+                out.push_back(uid);
+            }
+        }
+    }
+    return out;
+}
+
+// Pipes with exactly one transformed end node are stretched; their auto-labels are
+// removed (MENUS_AND_COMMANDS / GUI spec).
+void removeAutoLabelsOfStretchedPipes(Project& project,
+                                      const std::unordered_set<EntityId>& transformed) {
+    std::unordered_set<EntityId> stretchedPipes;
+    for (const auto& [uid, ent] : project.entities) {
+        if (const auto* pipe = std::get_if<PipeEntity>(&ent)) {
+            const bool startMoves = transformed.contains(pipe->startNodeId);
+            const bool endMoves = transformed.contains(pipe->endNodeId);
+            if (startMoves != endMoves) {
+                stretchedPipes.insert(uid);
+            }
+        }
+    }
+    if (stretchedPipes.empty()) {
+        return;
+    }
+    std::vector<EntityId> labelsToRemove;
+    constexpr std::string_view kPrefix = "AUTO_LABEL;TARGET=";
+    for (const auto& [uid, ent] : project.entities) {
+        const auto* geo = std::get_if<GeometricPrimitiveEntity>(&ent);
+        if (!geo || geo->kind != GeometricPrimitiveKind::Text || geo->styleName != "AUTO_LABEL") {
+            continue;
+        }
+        const std::string& attrs = geo->base.userAttributes;
+        if (attrs.rfind(kPrefix, 0) != 0) {
+            continue;
+        }
+        const std::size_t startPos = kPrefix.size();
+        const std::size_t endPos = attrs.find(';', startPos);
+        const std::string idList = attrs.substr(
+            startPos, endPos == std::string::npos ? std::string::npos : (endPos - startPos));
+        std::size_t pos = 0;
+        bool matchesStretched = false;
+        while (pos < idList.size()) {
+            const std::size_t comma = idList.find(',', pos);
+            const std::string tok =
+                idList.substr(pos, comma == std::string::npos ? std::string::npos : (comma - pos));
+            if (!tok.empty()) {
+                char* endPtr = nullptr;
+                const unsigned long long parsed = std::strtoull(tok.c_str(), &endPtr, 10);
+                if (endPtr != tok.c_str() && *endPtr == '\0' &&
+                    stretchedPipes.contains(static_cast<EntityId>(parsed))) {
+                    matchesStretched = true;
+                    break;
+                }
+            }
+            if (comma == std::string::npos) {
+                break;
+            }
+            pos = comma + 1;
+        }
+        if (matchesStretched) {
+            labelsToRemove.push_back(uid);
+        }
+    }
+    for (EntityId labelId : labelsToRemove) {
+        project.entities.erase(labelId);
+    }
+}
+
 [[nodiscard]] bool matchesChangeSpec(const GeometricPrimitiveEntity& e, const ChangeTypeMatchSpec& m) {
     if (m.layerName.has_value() && e.base.layer != *m.layerName) return false;
     if (m.color.has_value() && e.color != *m.color) return false;
@@ -1041,49 +1145,11 @@ public:
     Status moveEntities(Project& project, const std::vector<EntityId>& ids, const Point2D& delta) const override {
         const auto unique = deduplicateIds(ids);
         std::unordered_set<EntityId> toMove;
-        for (EntityId id : unique) {
-            const EntityVariant* ent = project.findEntity(id);
-            if (!ent) {
-                return Status::failure(ErrorCode::NotFound, "Entity not found: " + std::to_string(id));
-            }
-            if (const auto* pipe = std::get_if<PipeEntity>(ent)) {
-                toMove.insert(pipe->startNodeId);
-                toMove.insert(pipe->endNodeId);
-            } else if (const auto* wire = std::get_if<WireEntity>(ent)) {
-                toMove.insert(wire->startNodeId);
-                toMove.insert(wire->endNodeId);
-            } else if (const auto* tape = std::get_if<TapeEntity>(ent)) {
-                // Like a pipe, a moved tape drags its feed node (topology-preserving move).
-                toMove.insert(id);
-                if (tape->startNodeId != kInvalidEntityId) {
-                    toMove.insert(tape->startNodeId);
-                }
-            } else {
-                toMove.insert(id);
-            }
+        if (auto st = collectRigidTransformSet(project, unique, toMove); !st.ok()) {
+            return st;
         }
-        // Tapes that are not themselves moving but start at a moving node follow it:
-        // their first vertex is the inlet and must stay on the node (the rest stays put).
-        std::vector<EntityId> followingTapes;
-        for (const auto& [uid, ent] : project.entities) {
-            if (const auto* tape = std::get_if<TapeEntity>(&ent)) {
-                if (!toMove.contains(uid) && toMove.contains(tape->startNodeId)) {
-                    followingTapes.push_back(uid);
-                }
-            }
-        }
-        // Collect pipes being stretched (exactly one endpoint moving) so their auto-labels
-        // can be removed per MENUS_AND_COMMANDS / GUI spec.
-        std::unordered_set<EntityId> stretchedPipes;
-        for (const auto& [uid, ent] : project.entities) {
-            if (const auto* pipe = std::get_if<PipeEntity>(&ent)) {
-                const bool startMoves = toMove.contains(pipe->startNodeId);
-                const bool endMoves = toMove.contains(pipe->endNodeId);
-                if (startMoves != endMoves) {
-                    stretchedPipes.insert(uid);
-                }
-            }
-        }
+        const auto followingTapes = tapesFollowingNodes(project, toMove);
+        removeAutoLabelsOfStretchedPipes(project, toMove);
 
         for (EntityId id : toMove) {
             if (EntityVariant* ent = project.findEntityMutable(id)) {
@@ -1096,54 +1162,6 @@ public:
                     tape->vertices.front().x += delta.x;
                     tape->vertices.front().y += delta.y;
                 }
-            }
-        }
-
-        if (!stretchedPipes.empty()) {
-            std::vector<EntityId> labelsToRemove;
-            constexpr std::string_view kPrefix = "AUTO_LABEL;TARGET=";
-            for (const auto& [uid, ent] : project.entities) {
-                const auto* geo = std::get_if<GeometricPrimitiveEntity>(&ent);
-                if (!geo || geo->kind != GeometricPrimitiveKind::Text ||
-                    geo->styleName != "AUTO_LABEL") {
-                    continue;
-                }
-                const std::string& attrs = geo->base.userAttributes;
-                if (attrs.rfind(kPrefix, 0) != 0) {
-                    continue;
-                }
-                const std::size_t startPos = kPrefix.size();
-                const std::size_t endPos = attrs.find(';', startPos);
-                const std::string idList = attrs.substr(
-                    startPos,
-                    endPos == std::string::npos ? std::string::npos : (endPos - startPos));
-                std::size_t pos = 0;
-                bool matchesStretched = false;
-                while (pos < idList.size()) {
-                    const std::size_t comma = idList.find(',', pos);
-                    const std::string tok = idList.substr(
-                        pos,
-                        comma == std::string::npos ? std::string::npos : (comma - pos));
-                    if (!tok.empty()) {
-                        char* endPtr = nullptr;
-                        const unsigned long long parsed = std::strtoull(tok.c_str(), &endPtr, 10);
-                        if (endPtr != tok.c_str() && *endPtr == '\0' &&
-                            stretchedPipes.contains(static_cast<EntityId>(parsed))) {
-                            matchesStretched = true;
-                            break;
-                        }
-                    }
-                    if (comma == std::string::npos) {
-                        break;
-                    }
-                    pos = comma + 1;
-                }
-                if (matchesStretched) {
-                    labelsToRemove.push_back(uid);
-                }
-            }
-            for (EntityId labelId : labelsToRemove) {
-                project.entities.erase(labelId);
             }
         }
         return Status::success();
@@ -1181,6 +1199,13 @@ public:
         if (auto* t = std::get_if<TapeEntity>(ent)) {
             if (vertexIndex >= t->vertices.size()) {
                 return Status::failure(ErrorCode::InvalidArgument, "Vertex index out of range.");
+            }
+            if (vertexIndex == 0 && tryGetNodePosition(project, t->startNodeId).has_value()) {
+                // The first vertex is the inlet on the feed node: like Move, drag the node
+                // (stretching its pipes, carrying every tape fed there) instead of detaching.
+                const Point2D delta{newPosition.x - t->vertices.front().x,
+                                    newPosition.y - t->vertices.front().y};
+                return moveEntities(project, {t->startNodeId}, delta);
             }
             t->vertices[vertexIndex] = newPosition;
             return Status::success();
@@ -1306,26 +1331,26 @@ public:
                           const std::vector<EntityId>& ids,
                           const Point2D& pivot,
                           double angleDeg) const override {
+        // Same topology rules as Move: a rotated tape carries its feed node, and tapes fed
+        // by a rotated node keep their inlet vertex on it.
         const auto unique = deduplicateIds(ids);
         std::unordered_set<EntityId> toRotate;
-        for (EntityId id : unique) {
-            const EntityVariant* ent = project.findEntity(id);
-            if (!ent) {
-                return Status::failure(ErrorCode::NotFound, "Entity not found: " + std::to_string(id));
-            }
-            if (const auto* pipe = std::get_if<PipeEntity>(ent)) {
-                toRotate.insert(pipe->startNodeId);
-                toRotate.insert(pipe->endNodeId);
-            } else if (const auto* wire = std::get_if<WireEntity>(ent)) {
-                toRotate.insert(wire->startNodeId);
-                toRotate.insert(wire->endNodeId);
-            } else {
-                toRotate.insert(id);
-            }
+        if (auto st = collectRigidTransformSet(project, unique, toRotate); !st.ok()) {
+            return st;
         }
+        const auto followingTapes = tapesFollowingNodes(project, toRotate);
+        removeAutoLabelsOfStretchedPipes(project, toRotate);
+
         for (EntityId id : toRotate) {
             if (EntityVariant* ent = project.findEntityMutable(id)) {
                 rotateEntityInPlace(*ent, pivot, angleDeg);
+            }
+        }
+        for (EntityId tid : followingTapes) {
+            if (auto* tape = std::get_if<TapeEntity>(project.findEntityMutable(tid))) {
+                if (!tape->vertices.empty()) {
+                    tape->vertices.front() = rotateAround(tape->vertices.front(), pivot, angleDeg);
+                }
             }
         }
         return Status::success();

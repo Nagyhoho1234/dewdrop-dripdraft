@@ -22,6 +22,10 @@ struct LoadOptions {
 struct SaveOptions {
     bool validateBeforeSave = false;
     bool prettyPrint = true;
+    // When true, non-finite numbers (NaN/inf) are written as 0 instead of failing the save, and
+    // the returned Status carries a warning naming each replaced entity/field. Used by
+    // auto-backup so one bad value cannot stop backups forever; a normal Save still refuses.
+    bool sanitizeNonFinite = false;
 };
 
 class IProjectRepository {

@@ -78,8 +78,17 @@ bool isPathWithinDirectory(const std::filesystem::path& candidate,
 bool isStrictBackupFilename(std::string_view filename, std::string_view projectStem = {}) {
     std::size_t markerPos = filename.find(kBackupMarker);
     if (!projectStem.empty()) {
+        // Windows and macOS file systems are case-insensitive by default: "Plan.irr" and
+        // "plan.irr" are the same project, so its backups match whatever case was used.
+#if defined(_WIN32) || defined(__APPLE__)
+        const bool stemMatches =
+            filename.size() >= projectStem.size() &&
+            toLowerAscii(filename.substr(0, projectStem.size())) == toLowerAscii(projectStem);
+#else
+        const bool stemMatches = filename.substr(0, projectStem.size()) == projectStem;
+#endif
         if (filename.size() <= projectStem.size() + std::string_view(kBackupMarker).size() ||
-            filename.substr(0, projectStem.size()) != projectStem ||
+            !stemMatches ||
             filename.substr(projectStem.size(), std::string_view(kBackupMarker).size()) !=
                 std::string_view(kBackupMarker)) {
             return false;
@@ -238,7 +247,10 @@ public:
         }
 
         auto repo = createProjectRepository();
-        const SaveOptions saveOpts{/*validateBeforeSave=*/false, /*prettyPrint=*/true};
+        // A non-finite value in the live project must not make every backup fail: write a
+        // sanitized copy and surface the replaced fields as a warning diagnostic.
+        const SaveOptions saveOpts{/*validateBeforeSave=*/false, /*prettyPrint=*/true,
+                                   /*sanitizeNonFinite=*/true};
         const Status saveStatus = repo->saveToFile(project, backupPath, saveOpts);
         if (!saveStatus.ok()) {
             return Result<BackupResult>::failure(
@@ -252,7 +264,8 @@ public:
             purged = *purgeRes.value;
         }
 
-        return Result<BackupResult>::success(BackupResult{backupPath, purged});
+        return Result<BackupResult>::success(BackupResult{backupPath, purged},
+                                             saveStatus.diagnostics);
     }
 
     Result<int> purgeExpiredBackups(const std::filesystem::path& backupDir,

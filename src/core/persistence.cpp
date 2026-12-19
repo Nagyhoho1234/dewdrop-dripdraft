@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -165,6 +166,11 @@ double jsonToFiniteDouble(const json& v, const char* key) {
     const double d = v.get<double>();
     if (!std::isfinite(d)) {
         throwBadNumber(key, "non-finite (NaN/inf/overflow)");
+    }
+    // Subnormal magnitudes (e.g. 1e-320) are never a real physical quantity and lose all
+    // precision; they would pass "> 0" checks while behaving like zero in divisions.
+    if (d != 0.0 && std::abs(d) < std::numeric_limits<double>::min()) {
+        throwBadNumber(key, "subnormal (denormalized) value");
     }
     return d;
 }
@@ -2726,16 +2732,77 @@ std::optional<std::string> findNonFinite(const json& v, const std::string& path)
     return std::nullopt;
 }
 
+// Replaces every non-finite float in `v` with 0 and appends the JSON path of each to `out`.
+void replaceNonFinite(json& v, const std::string& path, std::vector<std::string>& out) {
+    if (v.is_number_float()) {
+        if (!std::isfinite(v.get<double>())) {
+            v = 0.0;
+            out.push_back(path);
+        }
+    } else if (v.is_array()) {
+        std::size_t i = 0;
+        for (auto& e : v) {
+            replaceNonFinite(e, path + "[" + std::to_string(i++) + "]", out);
+        }
+    } else if (v.is_object()) {
+        for (auto it = v.begin(); it != v.end(); ++it) {
+            replaceNonFinite(it.value(), path + "." + it.key(), out);
+        }
+    }
+}
+
+// "uid 12 (pipe)" for an entity JSON object, used in non-finite diagnostics.
+std::string describeEntityJson(const json& el) {
+    std::string out = "uid ";
+    if (el.is_object()) {
+        auto uidIt = el.find("uid");
+        out += (uidIt != el.end() && uidIt->is_number_integer()) ? std::to_string(uidIt->get<std::int64_t>())
+                                                                 : std::string("?");
+        auto typeIt = el.find("type");
+        if (typeIt != el.end() && typeIt->is_string()) {
+            out += " (" + typeIt->get<std::string>() + ")";
+        }
+    }
+    return out;
+}
+
 // ---------- Repository implementation ----------
 
 class ProjectRepository final : public IProjectRepository {
 public:
     Result<std::string> serializeToJson(const Project& project,
                                         bool prettyPrint) const override {
+        return serializeImpl(project, prettyPrint, false, nullptr);
+    }
+
+    // `sanitize`: replace non-finite numbers by 0 (reported through `replaced`) instead of
+    // refusing to serialize.
+    Result<std::string> serializeImpl(const Project& project,
+                                      bool prettyPrint,
+                                      bool sanitize,
+                                      std::vector<std::string>* replaced) const {
         try {
             json entities = json::array();
             for (const auto& [_, ent] : project.entities) {
                 entities.push_back(entityToJson(ent));
+            }
+            for (auto& el : entities) {
+                if (sanitize) {
+                    std::vector<std::string> local;
+                    replaceNonFinite(el, "", local);
+                    if (replaced != nullptr) {
+                        for (const auto& l : local) {
+                            replaced->push_back("entity " + describeEntityJson(el) + ", field '" +
+                                                l.substr(l.empty() || l[0] != '.' ? 0 : 1) + "'");
+                        }
+                    }
+                } else if (const auto bad = findNonFinite(el, "")) {
+                    return Result<std::string>::failure(
+                        ErrorCode::ParseError,
+                        "Refusing to write non-finite number (NaN/inf) in entity " +
+                            describeEntityJson(el) + ", field '" +
+                            bad->substr(bad->empty() || (*bad)[0] != '.' ? 0 : 1) + "'.");
+                }
             }
             for (const auto& raw : project.unknownEntitiesJson) {
                 std::string scanErr;
@@ -2766,6 +2833,15 @@ public:
                 {"workspace", toJson(project.workspace)}
             };
             mergeUnknownInto(root, project.unknown);
+            if (sanitize) {
+                std::vector<std::string> local;
+                replaceNonFinite(root, "$", local);
+                if (replaced != nullptr) {
+                    for (const auto& l : local) {
+                        replaced->push_back("field '" + l + "'");
+                    }
+                }
+            }
             if (const auto bad = findNonFinite(root, "$")) {
                 return Result<std::string>::failure(
                     ErrorCode::ParseError,
@@ -2962,13 +3038,25 @@ public:
             }
         }
 
-        auto serialized = serializeToJson(project, options.prettyPrint);
+        std::vector<std::string> replaced;
+        auto serialized = serializeImpl(project, options.prettyPrint, options.sanitizeNonFinite,
+                                        &replaced);
         if (!serialized.ok()) {
             return Status::failure(serialized.error, serialized.message,
                                    serialized.diagnostics);
         }
 
-        return atomicWriteBytes(filePath, *serialized.value);
+        Status written = atomicWriteBytes(filePath, *serialized.value);
+        if (written.ok() && !replaced.empty()) {
+            Diagnostic d;
+            d.severity = DiagnosticSeverity::Warning;
+            d.code = ErrorCode::Ok;
+            d.ruleId = "PERS-NONFINITE-SANITIZED";
+            d.message = "Wrote a sanitized copy: " + std::to_string(replaced.size()) +
+                        " non-finite value(s) replaced by 0, first: " + replaced.front() + ".";
+            written.diagnostics.push_back(std::move(d));
+        }
+        return written;
     }
 
     Result<Project> loadFromFile(const std::filesystem::path& filePath,

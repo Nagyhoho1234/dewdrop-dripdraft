@@ -239,3 +239,18 @@ TEST_CASE("Project addEntity assigns UIDs and default layers") {
     CHECK(proj.nextEntityUid == 11);
     CHECK(getEntityBase(*proj.findEntity(outId)).layer == "CUSTOM");
 }
+
+TEST_CASE("WP3: Project uid allocation never wraps and rejects out-of-range uids") {
+    Project p = Project::createNew();
+    p.nextEntityUid = kMaxEntityId;
+    HydraulicJunctionEntity a;
+    CHECK_EQ(p.addEntity(a), kMaxEntityId);
+    HydraulicJunctionEntity b;
+    CHECK_EQ(p.addEntity(b), kInvalidEntityId);  // exhausted: no wrap to 0/1
+    CHECK(p.entities.size() == 1u);
+
+    HydraulicJunctionEntity huge;
+    huge.base.uid = kMaxEntityId + 1;
+    CHECK_EQ(p.addEntity(huge), kInvalidEntityId);
+    CHECK(p.entities.size() == 1u);
+}

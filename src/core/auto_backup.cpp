@@ -12,6 +12,8 @@
 #include <string>
 #include <string_view>
 
+#include "utf8_text.hpp"
+
 namespace irrigation::core {
 
 namespace {
@@ -33,7 +35,7 @@ bool isUncPrefix(std::string_view s) noexcept {
 }
 
 std::string normalizeComponent(const std::filesystem::path& comp) {
-    const std::string s = comp.string();
+    const std::string s = utf8::pathToUtf8(comp);
 #if defined(_WIN32)
     return toLowerAscii(s);
 #else
@@ -71,8 +73,19 @@ bool isPathWithinDirectory(const std::filesystem::path& candidate,
     return true;
 }
 
-bool isStrictBackupFilename(std::string_view filename) {
-    const std::size_t markerPos = filename.find(kBackupMarker);
+// `projectStem` empty: any well-formed `<name>.backup.<timestamp><ext>` file.
+// Otherwise the name must be exactly `<projectStem>.backup.<timestamp><ext>`.
+bool isStrictBackupFilename(std::string_view filename, std::string_view projectStem = {}) {
+    std::size_t markerPos = filename.find(kBackupMarker);
+    if (!projectStem.empty()) {
+        if (filename.size() <= projectStem.size() + std::string_view(kBackupMarker).size() ||
+            filename.substr(0, projectStem.size()) != projectStem ||
+            filename.substr(projectStem.size(), std::string_view(kBackupMarker).size()) !=
+                std::string_view(kBackupMarker)) {
+            return false;
+        }
+        markerPos = projectStem.size();
+    }
     if (markerPos == std::string_view::npos || markerPos == 0) {
         return false;
     }
@@ -148,7 +161,7 @@ Result<std::filesystem::path> resolveBackupDirectory(
             "Backup directory must not be a UNC path: '" + rawDirStr + "'.");
     }
 
-    const std::filesystem::path rawDir(rawDirStr);
+    const std::filesystem::path rawDir = utf8::pathFromUtf8(rawDirStr);
     const std::filesystem::path combined =
         rawDir.is_absolute() ? rawDir : (primaryParent / rawDir);
     const std::filesystem::path candidate =
@@ -159,12 +172,22 @@ Result<std::filesystem::path> resolveBackupDirectory(
             "Failed to resolve backup directory '" + rawDirStr + "': " + ec.message());
     }
 
+    // The project folder itself is not a valid backup folder: purge would then run among
+    // the user's project files. Require a proper sub-directory.
+    if (isPathWithinDirectory(primaryParent, candidate) &&
+        isPathWithinDirectory(candidate, primaryParent)) {
+        return Result<std::filesystem::path>::failure(
+            ErrorCode::InvalidArgument,
+            "Backup directory '" + rawDirStr +
+                "' must be a sub-directory of the project directory, not the project directory itself.");
+    }
+
     if (!isPathWithinDirectory(candidate, primaryParent)) {
         return Result<std::filesystem::path>::failure(
             ErrorCode::InvalidArgument,
             "Backup directory '" + rawDirStr +
                 "' must reside within the project directory '" +
-                primaryParent.string() + "'.");
+                utf8::pathToUtf8(primaryParent) + "'.");
     }
 
     return Result<std::filesystem::path>::success(candidate);
@@ -194,24 +217,24 @@ public:
             if (ec) {
                 return Result<BackupResult>::failure(
                     ErrorCode::IoError,
-                    "Failed to create backup directory '" + backupDir.string() +
+                    "Failed to create backup directory '" + utf8::pathToUtf8(backupDir) +
                         "': " + ec.message());
             }
         }
 
-        const std::string stem = primaryFilePath.stem().string();
-        std::string ext = primaryFilePath.extension().string();
+        const std::string stem = utf8::pathToUtf8(primaryFilePath.stem());
+        std::string ext = utf8::pathToUtf8(primaryFilePath.extension());
         if (ext.empty()) {
             ext = kProjectFileExtension;
         }
         const std::string ts = makeTimestampString();
 
         std::filesystem::path backupPath =
-            backupDir / (stem + kBackupMarker + ts + ext);
+            backupDir / utf8::pathFromUtf8(stem + kBackupMarker + ts + ext);
         int suffix = 1;
         while (std::filesystem::exists(backupPath, ec)) {
-            backupPath = backupDir /
-                         (stem + kBackupMarker + ts + "_" + std::to_string(suffix++) + ext);
+            backupPath = backupDir / utf8::pathFromUtf8(stem + kBackupMarker + ts + "_" +
+                                                        std::to_string(suffix++) + ext);
         }
 
         auto repo = createProjectRepository();
@@ -224,7 +247,7 @@ public:
 
         int purged = 0;
         const auto purgeRes =
-            purgeExpiredBackups(backupDir, project.autoBackup.retentionDays);
+            purgeExpiredBackups(backupDir, project.autoBackup.retentionDays, primaryFilePath);
         if (purgeRes.ok()) {
             purged = *purgeRes.value;
         }
@@ -233,7 +256,13 @@ public:
     }
 
     Result<int> purgeExpiredBackups(const std::filesystem::path& backupDir,
-                                    int retentionDays) const override {
+                                    int retentionDays,
+                                    const std::filesystem::path& primaryFilePath) const override {
+        // Only this project's backups are ever deleted; the backup folder may also hold
+        // other projects' backups (or, via a custom setting, other files).
+        const std::string ownStem = primaryFilePath.empty()
+                                        ? std::string()
+                                        : utf8::pathToUtf8(primaryFilePath.stem());
         std::error_code ec;
         if (backupDir.empty() || !std::filesystem::exists(backupDir, ec) ||
             !std::filesystem::is_directory(backupDir, ec)) {
@@ -249,7 +278,7 @@ public:
             if (ec) {
                 return Result<int>::failure(
                     ErrorCode::IoError,
-                    "Failed iterating backup directory '" + backupDir.string() +
+                    "Failed iterating backup directory '" + utf8::pathToUtf8(backupDir) +
                         "': " + ec.message());
             }
             std::error_code entryEc;
@@ -257,7 +286,7 @@ public:
             if (entryEc || symStatus.type() != std::filesystem::file_type::regular) {
                 continue;
             }
-            if (!isStrictBackupFilename(entry.path().filename().string())) {
+            if (!isStrictBackupFilename(utf8::pathToUtf8(entry.path().filename()), ownStem)) {
                 continue;
             }
             const auto mtime = std::filesystem::last_write_time(entry.path(), entryEc);
@@ -276,7 +305,7 @@ public:
     }
 
     bool isBackupFilePath(const std::filesystem::path& filePath) const override {
-        const std::string filename = filePath.filename().string();
+        const std::string filename = utf8::pathToUtf8(filePath.filename());
         return filename.find(kBackupMarker) != std::string::npos;
     }
 };

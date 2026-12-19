@@ -3,16 +3,21 @@
 
 #include "irrigation/contracts/persistence.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -27,9 +32,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 #include "irrigation/contracts/validation.hpp"
+#include "utf8_text.hpp"
 
 namespace irrigation::core {
 
@@ -144,13 +153,68 @@ void captureUnknownFrom(const json& obj,
 
 // ---------- Safe JSON getters ----------
 
+[[noreturn]] void throwBadNumber(const char* key, const char* why) {
+    throw json::other_error::create(
+        501, std::string("Invalid numeric value for '") + key + "': " + why, nullptr);
+}
+
+double jsonToFiniteDouble(const json& v, const char* key) {
+    if (!v.is_number()) {
+        throw json::type_error::create(302, std::string("'") + key + "' must be a number", &v);
+    }
+    const double d = v.get<double>();
+    if (!std::isfinite(d)) {
+        throwBadNumber(key, "non-finite (NaN/inf/overflow)");
+    }
+    return d;
+}
+
+// Range-checked integer conversion: no wrap-around, no float->int UB.
+template <typename T>
+T jsonToIntegral(const json& v, const char* key) {
+    if (v.is_number_unsigned()) {
+        const auto u = v.get<std::uint64_t>();
+        if (!std::in_range<T>(u)) {
+            throwBadNumber(key, "out of range");
+        }
+        return static_cast<T>(u);
+    }
+    if (v.is_number_integer()) {
+        const auto i = v.get<std::int64_t>();
+        if (!std::in_range<T>(i)) {
+            throwBadNumber(key, "out of range");
+        }
+        return static_cast<T>(i);
+    }
+    if (v.is_number_float()) {
+        const double d = v.get<double>();
+        if (!std::isfinite(d) || d != std::floor(d) || d < -9.2e18 || d > 9.2e18) {
+            throwBadNumber(key, "not an in-range integer");
+        }
+        const auto i = static_cast<std::int64_t>(d);
+        if (!std::in_range<T>(i)) {
+            throwBadNumber(key, "out of range");
+        }
+        return static_cast<T>(i);
+    }
+    throw json::type_error::create(302, std::string("'") + key + "' must be an integer", &v);
+}
+
 template <typename T>
 T getOr(const json& j, const char* key, const T& fallback) {
     auto it = j.find(key);
     if (it == j.end() || it->is_null()) {
         return fallback;
     }
-    return it->get<T>();
+    if constexpr (std::is_same_v<T, bool>) {
+        return it->get<bool>();
+    } else if constexpr (std::is_integral_v<T>) {
+        return jsonToIntegral<T>(*it, key);
+    } else if constexpr (std::is_floating_point_v<T>) {
+        return static_cast<T>(jsonToFiniteDouble(*it, key));
+    } else {
+        return it->get<T>();
+    }
 }
 
 std::optional<std::string> getOptionalString(const json& j, const char* key) {
@@ -166,7 +230,24 @@ std::optional<double> getOptionalDouble(const json& j, const char* key) {
     if (it == j.end() || it->is_null()) {
         return std::nullopt;
     }
-    return it->get<double>();
+    return jsonToFiniteDouble(*it, key);
+}
+
+// Entity ids / references: integers in [0, kMaxEntityId] only (no wrap-around).
+EntityId jsonToEntityId(const json& v, const char* key) {
+    const EntityId id = jsonToIntegral<EntityId>(v, key);
+    if (id > kMaxEntityId) {
+        throwBadNumber(key, "entity id exceeds 2^53-1");
+    }
+    return id;
+}
+
+EntityId getEntityIdOr(const json& j, const char* key, EntityId fallback) {
+    auto it = j.find(key);
+    if (it == j.end() || it->is_null()) {
+        return fallback;
+    }
+    return jsonToEntityId(*it, key);
 }
 
 std::optional<EntityId> getOptionalEntityId(const json& j, const char* key) {
@@ -174,7 +255,7 @@ std::optional<EntityId> getOptionalEntityId(const json& j, const char* key) {
     if (it == j.end() || it->is_null()) {
         return std::nullopt;
     }
-    return it->get<EntityId>();
+    return jsonToEntityId(*it, key);
 }
 
 json optStringToJson(const std::optional<std::string>& v) {
@@ -1805,7 +1886,7 @@ PipeFittingMatchEntry parsePipeFittingMatchEntry(const json& j) {
     e.connectionType = getOr<std::string>(j, "connection_type", "");
     e.extraAllowancePct = getOr<double>(j, "extra_allowance_pct", 0.0);
     e.fittingType = getOr<std::string>(j, "fitting_type", "");
-    e.gender = parseConnectionGender(getOr<std::string>(j, "gender", "male"));
+    e.gender = parseConnectionGender(getOr<std::string>(j, "gender", "none"));
     e.maxAngleDeg = getOr<double>(j, "max_angle_deg", 0.0);
     e.pipeType = getOr<std::string>(j, "pipe_type", "");
     e.rollLengthM = getOr<double>(j, "roll_length_m", 0.0);
@@ -1978,7 +2059,7 @@ void writeEntityBase(json& j, const char* typeStr, const EntityBase& base) {
 
 EntityBase readEntityBase(const json& j) {
     EntityBase b;
-    b.uid = getOr<EntityId>(j, "uid", kInvalidEntityId);
+    b.uid = getEntityIdOr(j, "uid", kInvalidEntityId);
     b.layer = getOr<std::string>(j, "layer", "");
     b.userAttributes = getOr<std::string>(j, "user_attributes", "");
     return b;
@@ -2188,7 +2269,7 @@ std::optional<EntityVariant> parseEntity(const json& j) {
     if (type == "tape") {
         TapeEntity e;
         e.base = readEntityBase(j);
-        e.startNodeId = getOr<EntityId>(j, "start_node_id", kInvalidEntityId);
+        e.startNodeId = getEntityIdOr(j, "start_node_id", kInvalidEntityId);
         if (auto it = j.find("vertices"); it != j.end() && it->is_array()) {
             for (const auto& vp : *it) {
                 if (vp.is_object()) {
@@ -2204,9 +2285,7 @@ std::optional<EntityVariant> parseEntity(const json& j) {
         if (auto it = j.find("hydraulic_result"); it != j.end() && it->is_object()) {
             e.hydraulicResult = parseTapeHydraulicResult(*it);
         }
-        if (auto it = j.find("selected_fittings"); it != j.end() && it->is_array()) {
-            e.selectedFittings = parseSelectedFittings(*it);
-        }
+        e.selectedFittings = parseSelectedFittings(j);
         captureUnknownFrom(
             j, {"type", "uid", "layer", "user_attributes", "start_node_id",
                 "vertices", "catalog_tape_id", "inlet_pressure_m", "regulated",
@@ -2218,8 +2297,8 @@ std::optional<EntityVariant> parseEntity(const json& j) {
     if (type == "pipe") {
         PipeEntity e;
         e.base = readEntityBase(j);
-        e.startNodeId = getOr<EntityId>(j, "start_node_id", kInvalidEntityId);
-        e.endNodeId = getOr<EntityId>(j, "end_node_id", kInvalidEntityId);
+        e.startNodeId = getEntityIdOr(j, "start_node_id", kInvalidEntityId);
+        e.endNodeId = getEntityIdOr(j, "end_node_id", kInvalidEntityId);
         e.catalogPipeId = getOr<std::string>(j, "catalog_pipe_id", "");
         e.computerSized = getOr<bool>(j, "computer_sized", true);
         e.permanentJunctions = getOr<bool>(j, "permanent_junctions", false);
@@ -2392,8 +2471,8 @@ std::optional<EntityVariant> parseEntity(const json& j) {
     if (type == "wire") {
         WireEntity e;
         e.base = readEntityBase(j);
-        e.startNodeId = getOr<EntityId>(j, "start_node_id", kInvalidEntityId);
-        e.endNodeId = getOr<EntityId>(j, "end_node_id", kInvalidEntityId);
+        e.startNodeId = getEntityIdOr(j, "start_node_id", kInvalidEntityId);
+        e.endNodeId = getEntityIdOr(j, "end_node_id", kInvalidEntityId);
         e.catalogWireId = getOr<std::string>(j, "catalog_wire_id", "");
         captureUnknownFrom(
             j, {"type", "uid", "layer", "user_attributes", "start_node_id",
@@ -2516,10 +2595,53 @@ std::filesystem::path makeUniqueTempPath(const std::filesystem::path& targetPath
     static std::atomic<std::uint64_t> counter{0};
     const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto seq = counter.fetch_add(1, std::memory_order_relaxed);
-    std::string tempName = targetPath.filename().string() + "." +
-                           std::to_string(now) + "." + std::to_string(seq) + ".tmp";
+    // Build the name as a path (not a narrow string) so non-ANSI file names survive.
+    std::filesystem::path tempName = targetPath.filename();
+    tempName += "." + std::to_string(now) + "." + std::to_string(seq) + ".tmp";
     const auto parent = targetPath.parent_path();
-    return parent.empty() ? std::filesystem::path(tempName) : (parent / tempName);
+    return parent.empty() ? tempName : (parent / tempName);
+}
+
+// Writes `bytes` to a new file and forces them to stable storage before returning,
+// so the following rename cannot publish a file whose contents are still only in cache.
+bool writeAndFlushFile(const std::filesystem::path& path, const std::string& bytes) {
+#ifdef _WIN32
+    HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    bool ok = true;
+    std::size_t written = 0;
+    while (ok && written < bytes.size()) {
+        const DWORD chunk = static_cast<DWORD>(
+            std::min<std::size_t>(bytes.size() - written, 1u << 24));
+        DWORD done = 0;
+        ok = ::WriteFile(h, bytes.data() + written, chunk, &done, nullptr) != 0 && done > 0;
+        written += done;
+    }
+    ok = ok && ::FlushFileBuffers(h) != 0;
+    ok = (::CloseHandle(h) != 0) && ok;
+    return ok;
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        return false;
+    }
+    bool ok = true;
+    std::size_t written = 0;
+    while (ok && written < bytes.size()) {
+        const ssize_t n = ::write(fd, bytes.data() + written, bytes.size() - written);
+        if (n <= 0) {
+            ok = false;
+        } else {
+            written += static_cast<std::size_t>(n);
+        }
+    }
+    ok = ok && ::fsync(fd) == 0;
+    ok = (::close(fd) == 0) && ok;
+    return ok;
+#endif
 }
 
 bool atomicReplaceFile(const std::filesystem::path& tmpPath,
@@ -2553,29 +2675,17 @@ Status atomicWriteBytes(const std::filesystem::path& targetPath,
         if (ec) {
             return Status::failure(
                 ErrorCode::IoError,
-                "Failed to create directory '" + parent.string() +
+                "Failed to create directory '" + utf8::pathToUtf8(parent) +
                     "': " + ec.message());
         }
     }
 
     const std::filesystem::path tmpPath = makeUniqueTempPath(targetPath);
-    {
-        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) {
-            return Status::failure(
-                ErrorCode::IoError,
-                "Failed to open temporary file for writing: " + tmpPath.string());
-        }
-        ofs.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        ofs.flush();
-        if (!ofs.good()) {
-            ofs.close();
-            std::filesystem::remove(tmpPath, ec);
-            return Status::failure(
-                ErrorCode::IoError,
-                "Failed to write data to temporary file: " + tmpPath.string());
-        }
-        ofs.close();
+    if (!writeAndFlushFile(tmpPath, bytes)) {
+        std::filesystem::remove(tmpPath, ec);
+        return Status::failure(
+            ErrorCode::IoError,
+            "Failed to write data to temporary file: " + utf8::pathToUtf8(tmpPath));
     }
 
     std::string replaceErr;
@@ -2584,11 +2694,36 @@ Status atomicWriteBytes(const std::filesystem::path& targetPath,
         std::filesystem::remove(tmpPath, rmEc);
         return Status::failure(
             ErrorCode::IoError,
-            "Failed to replace target file '" + targetPath.string() +
+            "Failed to replace target file '" + utf8::pathToUtf8(targetPath) +
                 "': " + replaceErr);
     }
 
     return Status::success();
+}
+
+// Returns the JSON path of the first non-finite float in `v` (they would be written as null).
+std::optional<std::string> findNonFinite(const json& v, const std::string& path) {
+    if (v.is_number_float()) {
+        if (!std::isfinite(v.get<double>())) {
+            return path;
+        }
+        return std::nullopt;
+    }
+    if (v.is_array()) {
+        std::size_t i = 0;
+        for (const auto& e : v) {
+            if (auto r = findNonFinite(e, path + "[" + std::to_string(i++) + "]")) {
+                return r;
+            }
+        }
+    } else if (v.is_object()) {
+        for (auto it = v.begin(); it != v.end(); ++it) {
+            if (auto r = findNonFinite(it.value(), path + "." + it.key())) {
+                return r;
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 // ---------- Repository implementation ----------
@@ -2631,7 +2766,22 @@ public:
                 {"workspace", toJson(project.workspace)}
             };
             mergeUnknownInto(root, project.unknown);
-            return Result<std::string>::success(root.dump(prettyPrint ? 2 : -1));
+            if (const auto bad = findNonFinite(root, "$")) {
+                return Result<std::string>::failure(
+                    ErrorCode::ParseError,
+                    "Refusing to write non-finite number (NaN/inf) at " + *bad + ".");
+            }
+            std::string text = root.dump(prettyPrint ? 2 : -1);
+            // The file must be loadable again: re-run the loader's own depth/size gate
+            // on the final text (unknown-data fragments are inserted several levels deep).
+            std::string gateError;
+            if (!validateJsonDepthAndSize(text, gateError)) {
+                return Result<std::string>::failure(
+                    ErrorCode::ParseError,
+                    "Project cannot be saved because the written file would not reopen: " +
+                        gateError);
+            }
+            return Result<std::string>::success(std::move(text));
         } catch (const std::exception& ex) {
             return Result<std::string>::failure(
                 ErrorCode::ParseError,
@@ -2709,7 +2859,10 @@ public:
             parseArrayInto(root, "last_design_diagnostics", p.lastDesignDiagnostics,
                            parseDiagnostic);
 
-            p.nextEntityUid = getOr<EntityId>(root, "next_entity_uid", 1);
+            p.nextEntityUid = getEntityIdOr(root, "next_entity_uid", 1);
+            if (p.nextEntityUid == kInvalidEntityId) {
+                p.nextEntityUid = 1;
+            }
 
             if (auto it = root.find("entities"); it != root.end()) {
                 if (!it->is_array()) {
@@ -2720,7 +2873,17 @@ public:
                 for (const auto& elem : *it) {
                     if (auto ent = parseEntity(elem)) {
                         const EntityId uid = getEntityId(*ent);
-                        p.entities.insert_or_assign(uid, std::move(*ent));
+                        if (uid == kInvalidEntityId || uid > kMaxEntityId) {
+                            return Result<Project>::failure(
+                                ErrorCode::ParseError,
+                                "Entity has a missing, zero or out-of-range uid.");
+                        }
+                        if (!p.entities.emplace(uid, std::move(*ent)).second) {
+                            return Result<Project>::failure(
+                                ErrorCode::ParseError,
+                                "Duplicate entity uid " + std::to_string(uid) +
+                                    " in project file.");
+                        }
                         if (uid >= p.nextEntityUid) {
                             p.nextEntityUid = uid + 1;
                         }
@@ -2786,7 +2949,7 @@ public:
         if (std::filesystem::exists(filePath, ec) && isFileReadOnly(filePath)) {
             return Status::failure(
                 ErrorCode::ReadOnlyFile,
-                "Cannot save: target file is read-only: " + filePath.string());
+                "Cannot save: target file is read-only: " + utf8::pathToUtf8(filePath));
         }
 
         if (options.validateBeforeSave) {
@@ -2814,20 +2977,31 @@ public:
         if (!std::filesystem::exists(filePath, ec)) {
             return Result<Project>::failure(
                 ErrorCode::FileNotFound,
-                "Project file not found: " + filePath.string());
+                "Project file not found: " + utf8::pathToUtf8(filePath));
         }
 
         if (isFileReadOnly(filePath) && !options.allowReadOnlyOpen) {
             return Result<Project>::failure(
                 ErrorCode::ReadOnlyFile,
-                "Project file is read-only: " + filePath.string());
+                "Project file is read-only: " + utf8::pathToUtf8(filePath));
+        }
+
+        {
+            std::error_code sizeEc;
+            const auto fileBytes = std::filesystem::file_size(filePath, sizeEc);
+            if (!sizeEc && fileBytes > kMaxJsonPayloadBytes) {
+                return Result<Project>::failure(
+                    ErrorCode::ParseError,
+                    "Project file exceeds maximum allowed size of 64 MiB: " +
+                        utf8::pathToUtf8(filePath));
+            }
         }
 
         std::ifstream ifs(filePath, std::ios::binary);
         if (!ifs.is_open()) {
             return Result<Project>::failure(
                 ErrorCode::IoError,
-                "Failed to open project file for reading: " + filePath.string());
+                "Failed to open project file for reading: " + utf8::pathToUtf8(filePath));
         }
 
         std::ostringstream oss;
@@ -2835,7 +3009,7 @@ public:
         if (ifs.bad()) {
             return Result<Project>::failure(
                 ErrorCode::IoError,
-                "Failed to read project file: " + filePath.string());
+                "Failed to read project file: " + utf8::pathToUtf8(filePath));
         }
 
         return deserializeFromJson(oss.str(), options);

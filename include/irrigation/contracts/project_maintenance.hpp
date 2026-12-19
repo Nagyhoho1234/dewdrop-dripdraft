@@ -34,11 +34,13 @@ struct RepairReport {
     int driftedEndpointsHealed = 0;
     int layersRestored = 0;
     int pipeRolesReclassified = 0;
+    int orphanLabelsRemoved = 0;
     std::vector<Diagnostic> diagnostics;
 
     [[nodiscard]] int totalFixes() const noexcept {
         return brokenLinksHealed + zeroLengthPipesRemoved + duplicatePipesRemoved +
-               orphanJunctionsRemoved + driftedEndpointsHealed + layersRestored;
+               orphanJunctionsRemoved + driftedEndpointsHealed + layersRestored +
+               orphanLabelsRemoved;
     }
 
     bool operator==(const RepairReport& other) const = default;

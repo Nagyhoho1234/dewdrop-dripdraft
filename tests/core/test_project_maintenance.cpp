@@ -338,3 +338,122 @@ TEST_CASE("repairProject and compressProject emit 12.5 km info and 66 km warning
     }
     CHECK(saw66kCompress);
 }
+
+// ======================= WP3 regression tests =======================
+
+namespace {
+
+EntityId addLabel(Project& p, const std::string& targets) {
+    GeometricPrimitiveEntity lbl;
+    lbl.kind = GeometricPrimitiveKind::Text;
+    lbl.styleName = "AUTO_LABEL";
+    lbl.text = "L";
+    lbl.points = {{0.0, 0.0}};
+    lbl.base.userAttributes = "AUTO_LABEL;TARGET=" + targets + ";ORIG=0.000000,0.000000";
+    return p.addEntity(lbl);
+}
+
+std::string attrsOf(const Project& p, EntityId id) {
+    const auto* e = p.findEntity(id);
+    REQUIRE(e != nullptr);
+    return std::get<GeometricPrimitiveEntity>(*e).base.userAttributes;
+}
+
+}  // namespace
+
+TEST_CASE("WP3: compressProject drops stale label targets, deletes orphan labels and clears dangling refs") {
+    Project proj = Project::createNew();
+    WaterSupplyEntity ws;
+    ws.position = {0, 0};
+    const EntityId wsId = proj.addEntity(ws);           // 1
+    HydraulicJunctionEntity j;
+    j.position = {5, 0};
+    const EntityId jId = proj.addEntity(j);             // 2
+    PipeEntity pipe;
+    pipe.startNodeId = wsId;
+    pipe.endNodeId = jId;
+    const EntityId pipeId = proj.addEntity(pipe);       // 3
+    const EntityId orphanLabel = addLabel(proj, std::to_string(pipeId));       // 4
+    const EntityId mixedLabel = addLabel(proj, std::to_string(pipeId) + "," + std::to_string(jId));  // 5
+    PipeEntity dangling;
+    dangling.startNodeId = jId;
+    dangling.endNodeId = 99;                            // never existed
+    const EntityId danglingId = proj.addEntity(dangling);  // 6
+
+    Diagnostic dg;
+    dg.entityId = pipeId;                               // will be deleted
+    Diagnostic dg2;
+    dg2.entityId = danglingId;
+    proj.lastDesignDiagnostics = {dg, dg2};
+
+    proj.entities.erase(pipeId);                        // gap -> label 4 now targets nothing
+
+    auto engine = createProjectMaintenanceEngine();
+    const auto res = engine->compressProject(proj);
+    REQUIRE(res.ok());
+
+    // orphan label (only target deleted) is gone; the other entities are renumbered 1..4
+    CHECK(proj.entities.size() == 4u);
+    CHECK(res.value->uidMap.count(orphanLabel) == 0u);
+    const EntityId newMixed = res.value->uidMap.at(mixedLabel);
+    const EntityId newJ = res.value->uidMap.at(jId);
+    CHECK(attrsOf(proj, newMixed) ==
+          "AUTO_LABEL;TARGET=" + std::to_string(newJ) + ";ORIG=0.000000,0.000000");
+
+    const auto* dp = std::get_if<PipeEntity>(proj.findEntity(res.value->uidMap.at(danglingId)));
+    REQUIRE(dp != nullptr);
+    CHECK_EQ(dp->startNodeId, newJ);
+    CHECK_EQ(dp->endNodeId, kInvalidEntityId);  // must not alias another entity
+
+    REQUIRE(proj.lastDesignDiagnostics.size() == 2u);
+    CHECK(!proj.lastDesignDiagnostics[0].entityId.has_value());
+    CHECK(proj.lastDesignDiagnostics[1].entityId.has_value());
+    CHECK_EQ(*proj.lastDesignDiagnostics[1].entityId, res.value->uidMap.at(danglingId));
+    CHECK_EQ(proj.nextEntityUid, EntityId{5});
+}
+
+TEST_CASE("WP3: repair endpoint-drift merge remaps tape start nodes and label targets") {
+    Project proj = Project::createNew();
+    OutletEntity out;
+    out.position = {20.0, 0.0};
+    const EntityId outId = proj.addEntity(out);
+    HydraulicJunctionEntity drifted;
+    drifted.position = {20.02, 0.0};
+    const EntityId driftedId = proj.addEntity(drifted);
+    TapeEntity tape;
+    tape.startNodeId = driftedId;
+    tape.vertices = {{20.02, 0.0}, {30.0, 0.0}};
+    const EntityId tapeId = proj.addEntity(tape);
+    const EntityId lbl = addLabel(proj, std::to_string(driftedId));
+
+    auto engine = createProjectMaintenanceEngine();
+    const auto res = engine->repairProject(proj);
+    REQUIRE(res.ok());
+    CHECK(res.value->driftedEndpointsHealed == 1);
+    CHECK(proj.findEntity(driftedId) == nullptr);
+    const auto* t = std::get_if<TapeEntity>(proj.findEntity(tapeId));
+    REQUIRE(t != nullptr);
+    CHECK_EQ(t->startNodeId, outId);
+    CHECK(attrsOf(proj, lbl) ==
+          "AUTO_LABEL;TARGET=" + std::to_string(outId) + ";ORIG=0.000000,0.000000");
+}
+
+TEST_CASE("WP3: repair removes orphan labels and prunes dangling label targets (§14.1 step 8)") {
+    Project proj = Project::createNew();
+    WaterSupplyEntity ws;
+    ws.position = {0, 0};
+    const EntityId wsId = proj.addEntity(ws);
+    const EntityId orphan = addLabel(proj, "77");
+    const EntityId partial = addLabel(proj, "77," + std::to_string(wsId));
+    const EntityId healthy = addLabel(proj, std::to_string(wsId));
+
+    auto engine = createProjectMaintenanceEngine();
+    const auto res = engine->repairProject(proj);
+    REQUIRE(res.ok());
+    CHECK(res.value->orphanLabelsRemoved == 1);
+    CHECK(proj.findEntity(orphan) == nullptr);
+    CHECK(attrsOf(proj, partial) ==
+          "AUTO_LABEL;TARGET=" + std::to_string(wsId) + ";ORIG=0.000000,0.000000");
+    CHECK(attrsOf(proj, healthy) ==
+          "AUTO_LABEL;TARGET=" + std::to_string(wsId) + ";ORIG=0.000000,0.000000");
+}

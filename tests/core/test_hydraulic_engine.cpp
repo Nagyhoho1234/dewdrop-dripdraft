@@ -2,7 +2,9 @@
 
 #include <cmath>
 #include <map>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "irrigation/contracts/hydraulics_models.hpp"
 #include "irrigation/contracts/terrain_areas.hpp"
@@ -1084,6 +1086,612 @@ TEST_CASE("Hydraulic engine: regulated vs unregulated vs mixed tape valve pressu
     const auto res = engine->runDesign(proj);
     REQUIRE(res.ok());
     REQUIRE(res.value->zones.size() == 1);
-    // Mixed zone required valve downstream pressure must be >= regulated floor (20 m + drop).
-    CHECK(res.value->zones[0].requiredValveDownstreamPressureM >= 20.0 - 1e-6);
+    // Regulated tape needs inlet setting + minimum differential at its submain node:
+    // 10 m (catalog default inlet) + 20 m = 30 m, plus a negligible (<1e-3 m) friction
+    // drop over 2 m of 50 mm pipe. This dominates the unregulated 12 m midpoint target.
+    CHECK_NEAR(res.value->zones[0].requiredValveDownstreamPressureM, 30.0, 1e-3);
+}
+
+namespace {
+
+void addTestTapeCatalog(Project& proj) {
+    TapeCatalogItem tCat;
+    tCat.base.id = "TAPE_16";
+    tCat.base.description = "Tape 16";
+    tCat.base.supplierCode = "T1";
+    tCat.base.usageCode = "L";
+    tCat.pipeType = "LDP";
+    tCat.nominalDiameterMm = 16.0;
+    tCat.actualDiameterMm = 13.8;
+    tCat.roughnessC = 140.0;
+    tCat.allowablePressureM = 80.0;
+    tCat.defaultInletPressureM = 10.0;
+    tCat.minPressureM = 8.0;
+    tCat.maxPressureM = 16.0;
+    tCat.useIterationMethod = true;
+    tCat.emitterConstantK = 0.469;
+    tCat.emitterIndexN = 0.56;
+    tCat.emitterSpacingM = 0.4;
+    proj.catalog.tapes.push_back(tCat);
+}
+
+bool hasDiag(const std::vector<Diagnostic>& diags, const std::string& ruleId,
+             std::optional<EntityId> entityId = std::nullopt) {
+    for (const auto& d : diags) {
+        if (d.ruleId == ruleId && (!entityId.has_value() || d.entityId == entityId)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("Hydraulic engine: tape on non-permanent collinear junction keeps its submain flow") {
+    auto proj = makeBaseProject();
+    addTestTapeCatalog(proj);
+
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 40.0;
+    ws.staticHeadM = 40.0;
+    ws.maxFlowLs = 10.0;
+    const EntityId wsId = proj.addEntity(ws);
+
+    ControlValveEntity cv;
+    cv.position = {5.0, 0.0};
+    cv.catalogValveId = "VALVE_25";
+    cv.zoneName = "TapeJ";
+    const EntityId cvId = proj.addEntity(cv);
+
+    HydraulicJunctionEntity jT;  // non-permanent, collinear between cv and outlet
+    jT.position = {10.0, 0.0};
+    const EntityId jTId = proj.addEntity(jT);
+
+    OutletEntity out;
+    out.position = {15.0, 0.0};
+    out.catalogOutletId = "OUT_DP";
+    out.targetPressureM = 15.0;
+    out.flowLh = 3600.0;  // 1 L/s
+    const EntityId outId = proj.addEntity(out);
+
+    addPipe(proj, wsId, cvId, false, "PIPE_50_MLZ");
+    const EntityId p1 = addPipe(proj, cvId, jTId, false, "PIPE_25_MLZ");
+    const EntityId p2 = addPipe(proj, jTId, outId, false, "PIPE_25_MLZ");
+
+    TapeEntity tape;
+    tape.startNodeId = jTId;
+    tape.catalogTapeId = "TAPE_16";
+    tape.vertices = {{10.0, 0.0}, {10.0, 20.0}};
+    const EntityId tapeId = proj.addEntity(tape);
+
+    const auto engine = createHydraulicDesignEngine();
+    const auto res = engine->runDesign(proj);
+    REQUIRE(res.ok());
+    REQUIRE(res.value->zones.size() == 1);
+    const auto& zone = res.value->zones[0];
+    const double tapeFlowLs = zone.totalFlowLs - 1.0;
+    CHECK(tapeFlowLs > 1e-3);  // 50 emitters x ~1.7 L/h
+
+    const auto* pr1 = findPipeResult(*res.value, p1);
+    const auto* pr2 = findPipeResult(*res.value, p2);
+    REQUIRE(pr1 != nullptr);
+    REQUIRE(pr2 != nullptr);
+    // Upstream pipe carries outlet + tape; downstream pipe carries only the outlet.
+    CHECK_NEAR(pr1->hydraulic.flowLs, 1.0 + tapeFlowLs, 1e-9);
+    CHECK_NEAR(pr2->hydraulic.flowLs, 1.0, 1e-9);
+
+    // The tape is solved at the actual pressure of its feed junction.
+    const auto* tapeEnt = std::get_if<TapeEntity>(proj.findEntity(tapeId));
+    REQUIRE(tapeEnt != nullptr);
+    REQUIRE(tapeEnt->hydraulicResult.has_value());
+    CHECK_NEAR(tapeEnt->hydraulicResult->inletPressureActualM,
+               pr1->hydraulic.endPressureM, 1e-6);
+    CHECK(tapeEnt->hydraulicResult->inletPressureActualM <
+          zone.presentValveDownstreamPressureM - 0.1);
+}
+
+TEST_CASE("Hydraulic engine: regulated tape is solved at its inlet setting, never above it") {
+    auto proj = makeBaseProject();
+    addTestTapeCatalog(proj);
+
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 15.0;  // submain ~14.9 m: above 10 m setting, below 10 + 20 m requirement
+    ws.staticHeadM = 15.0;
+    ws.maxFlowLs = 10.0;
+    const EntityId wsId = proj.addEntity(ws);
+
+    ControlValveEntity cv;
+    cv.position = {5.0, 0.0};
+    cv.catalogValveId = "VALVE_25";
+    cv.zoneName = "RegTape";
+    const EntityId cvId = proj.addEntity(cv);
+
+    HydraulicJunctionEntity jR;
+    jR.position = {6.0, 0.0};
+    jR.permanent = true;
+    const EntityId jRId = proj.addEntity(jR);
+
+    addPipe(proj, wsId, cvId, false, "PIPE_50_MLZ");
+    addPipe(proj, cvId, jRId, false, "PIPE_50_MLZ");
+
+    TapeEntity tReg;
+    tReg.startNodeId = jRId;
+    tReg.catalogTapeId = "TAPE_16";
+    tReg.regulated = true;
+    tReg.inletPressureM = 10.0;
+    tReg.submainMinPressureM = 20.0;
+    tReg.vertices = {{6.0, 0.0}, {16.0, 0.0}};
+    const EntityId tapeId = proj.addEntity(tReg);
+
+    const auto engine = createHydraulicDesignEngine();
+    const auto res = engine->runDesign(proj);
+    REQUIRE(res.ok());
+    REQUIRE(res.value->zones.size() == 1);
+    CHECK(res.value->zones[0].presentValveDownstreamPressureM > 14.0);
+    CHECK(res.value->zones[0].presentValveDownstreamPressureM < 15.0);
+    // Required valve pressure = 10 m setting + 20 m differential (+ negligible drop).
+    CHECK_NEAR(res.value->zones[0].requiredValveDownstreamPressureM, 30.0, 1e-3);
+
+    const auto* tapeEnt = std::get_if<TapeEntity>(proj.findEntity(tapeId));
+    REQUIRE(tapeEnt != nullptr);
+    REQUIRE(tapeEnt->hydraulicResult.has_value());
+    CHECK_NEAR(tapeEnt->hydraulicResult->inletPressureActualM, 10.0, 1e-9);
+    CHECK(hasDiag(res.value->diagnostics, "REQ-CALC-010", tapeId));
+}
+
+TEST_CASE("Hydraulic engine: stale junction elevation ignored on a flat project") {
+    auto proj = makeBaseProject();
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 30.0;
+    ws.staticHeadM = 30.0;
+    ws.maxFlowLs = 5.0;
+    const EntityId wsId = proj.addEntity(ws);
+
+    ControlValveEntity cv;
+    cv.position = {5.0, 0.0};
+    cv.catalogValveId = "VALVE_25";
+    cv.zoneName = "Flat";
+    const EntityId cvId = proj.addEntity(cv);
+
+    // Elevation cached by an earlier design on terrain that has since been deleted.
+    HydraulicJunctionEntity j;
+    j.position = {10.0, 0.0};
+    j.permanent = true;
+    j.elevationM = 50.0;
+    const EntityId jId = proj.addEntity(j);
+
+    OutletEntity out;
+    out.position = {15.0, 0.0};
+    out.catalogOutletId = "OUT_DP";
+    out.targetPressureM = 15.0;
+    out.flowLh = 360.0;
+    const EntityId outId = proj.addEntity(out);
+
+    addPipe(proj, wsId, cvId, false, "PIPE_50_MLZ");
+    const EntityId p1 = addPipe(proj, cvId, jId, false, "PIPE_50_MLZ");
+    const EntityId p2 = addPipe(proj, jId, outId, false, "PIPE_50_MLZ");
+
+    const auto engine = createHydraulicDesignEngine();
+    const auto res = engine->runDesign(proj);
+    REQUIRE(res.ok());
+    CHECK(res.value->isFlatProject);
+    for (EntityId pid : {p1, p2}) {
+        const auto* pr = findPipeResult(*res.value, pid);
+        REQUIRE(pr != nullptr);
+        CHECK_NEAR(pr->hydraulic.elevationChangeM, 0.0, 1e-12);
+        CHECK_NEAR(pr->hydraulic.length3dM, 5.0, 1e-12);
+        CHECK(!pr->hasNegativePressure);
+    }
+    CHECK(!hasDiag(res.value->diagnostics, "REQ-NEG-PRESS"));
+}
+
+TEST_CASE("Hydraulic engine: terrain run re-samples junctions instead of mixing stale cache") {
+    auto proj = makeBaseProject();
+    // Flat terrain plane z = 0 covering [-5, 25] x [-5, 5].
+    for (const Point2D& p : {Point2D{-5.0, -5.0}, Point2D{-5.0, 5.0},
+                             Point2D{25.0, -5.0}, Point2D{25.0, 5.0}}) {
+        SpotHeightEntity s;
+        s.position = p;
+        s.heightM = 0.0;
+        proj.addEntity(s);
+    }
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 30.0;
+    ws.staticHeadM = 30.0;
+    ws.maxFlowLs = 5.0;
+    const EntityId wsId = proj.addEntity(ws);
+
+    ControlValveEntity cv;
+    cv.position = {5.0, 0.0};
+    cv.catalogValveId = "VALVE_25";
+    cv.zoneName = "Terrain";
+    const EntityId cvId = proj.addEntity(cv);
+
+    HydraulicJunctionEntity j;
+    j.position = {10.0, 0.0};
+    j.permanent = true;
+    j.elevationM = 50.0;  // stale: the terrain was edited to z = 0 afterwards
+    const EntityId jId = proj.addEntity(j);
+
+    OutletEntity out;
+    out.position = {15.0, 0.0};
+    out.catalogOutletId = "OUT_DP";
+    out.targetPressureM = 15.0;
+    out.flowLh = 360.0;
+    const EntityId outId = proj.addEntity(out);
+
+    addPipe(proj, wsId, cvId, false, "PIPE_50_MLZ");
+    const EntityId p1 = addPipe(proj, cvId, jId, false, "PIPE_50_MLZ");
+    addPipe(proj, jId, outId, false, "PIPE_50_MLZ");
+
+    const auto engine = createHydraulicDesignEngine();
+    const auto res = engine->runDesign(proj);
+    REQUIRE(res.ok());
+    CHECK(!res.value->isFlatProject);
+    const auto* pr1 = findPipeResult(*res.value, p1);
+    REQUIRE(pr1 != nullptr);
+    CHECK_NEAR(pr1->hydraulic.elevationChangeM, 0.0, 1e-9);
+    const auto& jAfter = std::get<HydraulicJunctionEntity>(*proj.findEntity(jId));
+    REQUIRE(jAfter.elevationM.has_value());
+    CHECK_NEAR(*jAfter.elevationM, 0.0, 1e-9);
+}
+
+TEST_CASE("Hydraulic engine: interpolateElevations=false keeps tapes flat too") {
+    auto proj = makeBaseProject();
+    addTestTapeCatalog(proj);
+    // Sloped terrain z = x over [-5, 25] x [-5, 5].
+    for (const Point2D& p : {Point2D{-5.0, -5.0}, Point2D{-5.0, 5.0},
+                             Point2D{25.0, -5.0}, Point2D{25.0, 5.0}}) {
+        SpotHeightEntity s;
+        s.position = p;
+        s.heightM = p.x;
+        proj.addEntity(s);
+    }
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 30.0;
+    ws.staticHeadM = 30.0;
+    ws.maxFlowLs = 5.0;
+    const EntityId wsId = proj.addEntity(ws);
+
+    ControlValveEntity cv;
+    cv.position = {5.0, 0.0};
+    cv.catalogValveId = "VALVE_25";
+    cv.zoneName = "NoInterp";
+    const EntityId cvId = proj.addEntity(cv);
+
+    HydraulicJunctionEntity j;
+    j.position = {6.0, 0.0};
+    j.permanent = true;
+    const EntityId jId = proj.addEntity(j);
+
+    addPipe(proj, wsId, cvId, false, "PIPE_50_MLZ");
+    addPipe(proj, cvId, jId, false, "PIPE_50_MLZ");
+
+    TapeEntity tape;
+    tape.startNodeId = jId;
+    tape.catalogTapeId = "TAPE_16";
+    tape.vertices = {{6.0, 0.0}, {16.0, 0.0}};
+    const EntityId tapeId = proj.addEntity(tape);
+
+    const auto engine = createHydraulicDesignEngine();
+    DesignRunOptions opts;
+    opts.interpolateElevations = false;
+    const auto res = engine->runDesign(proj, opts);
+    REQUIRE(res.ok());
+    const auto* tapeEnt = std::get_if<TapeEntity>(proj.findEntity(tapeId));
+    REQUIRE(tapeEnt != nullptr);
+    REQUIRE(tapeEnt->hydraulicResult.has_value());
+    // Nodes are flat (z = 0), so the tape must be flat as well: 3D length == 10 m
+    // (on the z = x terrain it would be 10 * sqrt(2) = 14.142 m).
+    CHECK_NEAR(tapeEnt->hydraulicResult->totalLength3dM, 10.0, 1e-9);
+}
+
+TEST_CASE("Hydraulic engine: no catalog pipe for the zone usage reports an error and clears stale size") {
+    auto proj = makeBaseProject();
+    for (auto& p : proj.catalog.pipes) {
+        p.base.usageCode = "M";  // nothing usable for 'Z' zone pipes
+    }
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 30.0;
+    ws.staticHeadM = 30.0;
+    ws.maxFlowLs = 5.0;
+    const EntityId wsId = proj.addEntity(ws);
+
+    ControlValveEntity cv;
+    cv.position = {5.0, 0.0};
+    cv.catalogValveId = "VALVE_25";
+    cv.zoneName = "NoPool";
+    const EntityId cvId = proj.addEntity(cv);
+
+    OutletEntity out;
+    out.position = {10.0, 0.0};
+    out.catalogOutletId = "OUT_DP";
+    out.targetPressureM = 15.0;
+    out.flowLh = 360.0;
+    const EntityId outId = proj.addEntity(out);
+
+    addPipe(proj, wsId, cvId, false, "PIPE_50_MLZ");
+    const EntityId pz = addPipe(proj, cvId, outId, true, "PIPE_20_MLZ");  // stale size
+
+    const auto engine = createHydraulicDesignEngine();
+    const auto res = engine->runDesign(proj);
+    REQUIRE(res.ok());
+    bool sawError = false;
+    for (const auto& d : res.value->diagnostics) {
+        if (d.ruleId == "REQ-PIPE-NO-CANDIDATE" && d.severity == DiagnosticSeverity::Error &&
+            d.entityId == pz) {
+            sawError = true;
+        }
+    }
+    CHECK(sawError);
+    const auto* pr = findPipeResult(*res.value, pz);
+    REQUIRE(pr != nullptr);
+    CHECK(pr->assignedCatalogPipeId.empty());
+    const auto& pipeAfter = std::get<PipeEntity>(*proj.findEntity(pz));
+    CHECK(pipeAfter.catalogPipeId.empty());
+}
+
+TEST_CASE("Hydraulic engine: 40-pipe candidate cap filters invalid items and sorts per §4.1") {
+    auto proj = makeBaseProject();
+    proj.catalog.pipes.clear();
+    auto addCat = [&](const std::string& id, const std::string& type, double diamMm) {
+        PipeCatalogItem p;
+        p.base.id = id;
+        p.base.description = id;
+        p.base.supplierCode = "SUP1";
+        p.base.usageCode = "MLZ";
+        p.base.wholesaleCost = diamMm;
+        p.pipeType = type;
+        p.nominalDiameterMm = diamMm;
+        p.actualDiameterMm = diamMm;
+        p.roughnessC = 140.0;
+        p.allowablePressureM = 60.0;
+        proj.catalog.pipes.push_back(p);
+    };
+    // Two invalid items whose ids sort first.
+    addCat("AAA_BAD1", "PVC", 0.0);
+    addCat("AAA_BAD2", "PVC", 0.0);
+    // 40 valid small PVC pipes (10..49 mm).
+    for (int i = 0; i < 40; ++i) {
+        const std::string id = std::string("P") + (i < 10 ? "0" : "") + std::to_string(i);
+        addCat(id, "PVC", 10.0 + i);
+    }
+    // One large ABS pipe whose id sorts last but whose Pipe Type sorts first.
+    addCat("ZZ_BIG", "ABS", 100.0);
+
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 60.0;
+    ws.staticHeadM = 60.0;
+    ws.maxFlowLs = 10.0;
+    const EntityId wsId = proj.addEntity(ws);
+
+    ControlValveEntity cv;
+    cv.position = {5.0, 0.0};
+    cv.catalogValveId = "VALVE_25";
+    cv.zoneName = "Big";
+    const EntityId cvId = proj.addEntity(cv);
+
+    OutletEntity out;
+    out.position = {10.0, 0.0};
+    out.catalogOutletId = "OUT_DP";
+    out.targetPressureM = 15.0;
+    out.flowLh = 18000.0;  // 5 L/s needs D >= sqrt(4Q/(pi*1.5)) = 65.1 mm
+    const EntityId outId = proj.addEntity(out);
+
+    addPipe(proj, wsId, cvId, false, "ZZ_BIG");
+    const EntityId pz = addPipe(proj, cvId, outId, true);
+
+    const auto engine = createHydraulicDesignEngine();
+    const auto res = engine->runDesign(proj);
+    REQUIRE(res.ok());
+    const auto* pr = findPipeResult(*res.value, pz);
+    REQUIRE(pr != nullptr);
+    CHECK(pr->assignedCatalogPipeId == "ZZ_BIG");
+    CHECK(!pr->exceedsMaxVelocity);
+    CHECK(!hasDiag(res.value->diagnostics, "REQ-VEL-MAX", pz));
+}
+
+TEST_CASE("Hydraulic engine: zero-flow computer-sized pipe drops its stale catalog size") {
+    auto proj = makeBaseProject();
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 30.0;
+    ws.staticHeadM = 30.0;
+    ws.maxFlowLs = 5.0;
+    const EntityId wsId = proj.addEntity(ws);
+
+    ControlValveEntity cv;
+    cv.position = {5.0, 0.0};
+    cv.catalogValveId = "VALVE_25";
+    cv.zoneName = "Z1";
+    const EntityId cvId = proj.addEntity(cv);
+
+    HydraulicJunctionEntity jDead;
+    jDead.position = {5.0, 5.0};
+    jDead.permanent = true;
+    const EntityId jDeadId = proj.addEntity(jDead);
+
+    OutletEntity out;
+    out.position = {10.0, 0.0};
+    out.catalogOutletId = "OUT_DP";
+    out.targetPressureM = 15.0;
+    out.flowLh = 1800.0;
+    const EntityId outId = proj.addEntity(out);
+
+    addPipe(proj, wsId, cvId);
+    addPipe(proj, cvId, outId);
+    const EntityId pDead = addPipe(proj, cvId, jDeadId, true, "PIPE_32_MLZ");  // from older run
+
+    const auto engine = createHydraulicDesignEngine();
+    const auto res = engine->runDesign(proj);
+    REQUIRE(res.ok());
+    const auto* prDead = findPipeResult(*res.value, pDead);
+    REQUIRE(prDead != nullptr);
+    CHECK(prDead->zeroFlowSentinel);
+    // NO PIPE SELECTED: the entity must not keep the size from the earlier run.
+    CHECK(std::get<PipeEntity>(*proj.findEntity(pDead)).catalogPipeId.empty());
+}
+
+TEST_CASE("Hydraulic engine: mainline allowable-pressure check covers every zone duty") {
+    auto proj = makeBaseProject();
+    PipeCatalogItem lowP;
+    lowP.base.id = "PIPE_50_LOWP";
+    lowP.base.description = "50mm low pressure class";
+    lowP.base.supplierCode = "SUP1";
+    lowP.base.usageCode = "MLZ";
+    lowP.pipeType = "PVC";
+    lowP.nominalDiameterMm = 50.0;
+    lowP.actualDiameterMm = 50.0;
+    lowP.roughnessC = 148.0;
+    lowP.allowablePressureM = 49.0;
+    proj.catalog.pipes.push_back(lowP);
+
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 50.0;
+    ws.staticHeadM = 50.0;
+    ws.maxFlowLs = 10.0;
+    const EntityId wsId = proj.addEntity(ws);
+
+    HydraulicJunctionEntity j;
+    j.position = {10.0, 0.0};
+    j.permanent = true;
+    const EntityId jId = proj.addEntity(j);
+
+    ControlValveEntity cvA;
+    cvA.position = {15.0, 0.0};
+    cvA.catalogValveId = "VALVE_25";
+    cvA.zoneName = "A";
+    const EntityId cvAId = proj.addEntity(cvA);
+
+    ControlValveEntity cvB;
+    cvB.position = {10.0, 5.0};
+    cvB.catalogValveId = "VALVE_25";
+    cvB.zoneName = "B";
+    const EntityId cvBId = proj.addEntity(cvB);
+
+    OutletEntity outA;
+    outA.position = {20.0, 0.0};
+    outA.catalogOutletId = "OUT_DP";
+    outA.targetPressureM = 15.0;
+    outA.flowLh = 3600.0;  // 1 L/s
+    const EntityId outAId = proj.addEntity(outA);
+
+    OutletEntity outB;
+    outB.position = {10.0, 10.0};
+    outB.catalogOutletId = "OUT_DP";
+    outB.targetPressureM = 15.0;
+    outB.flowLh = 360.0;  // 0.1 L/s
+    const EntityId outBId = proj.addEntity(outB);
+
+    // 10 m of 25 mm (C=144): drop 1.895 m at 1 L/s (zone A), 0.027 m at 0.1 L/s (zone B).
+    addPipe(proj, wsId, jId, false, "PIPE_25_MLZ");
+    const EntityId pJA = addPipe(proj, jId, cvAId, false, "PIPE_50_LOWP");
+    addPipe(proj, jId, cvBId, false, "PIPE_50_LOWP");
+    addPipe(proj, cvAId, outAId, false, "PIPE_50_MLZ");
+    addPipe(proj, cvBId, outBId, false, "PIPE_50_MLZ");
+
+    const auto engine = createHydraulicDesignEngine();
+    const auto res = engine->runDesign(proj);
+    REQUIRE(res.ok());
+    const auto* prJA = findPipeResult(*res.value, pJA);
+    REQUIRE(prJA != nullptr);
+    // Zone A (peak flow on J->A) leaves ~48.1 m on this pipe (< 49 m), but during
+    // zone B's duty the idle pipe J->A sits at ~49.97 m (> 49 m allowable).
+    CHECK(prJA->exceedsAllowablePressure);
+    CHECK(hasDiag(res.value->diagnostics, "REQ-PIPE-MAX-PRESS", pJA));
+}
+
+TEST_CASE("Hydraulic engine: DES-499 tape on control valve aborts the design") {
+    auto proj = makeBaseProject();
+    addTestTapeCatalog(proj);
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 30.0;
+    ws.staticHeadM = 30.0;
+    ws.maxFlowLs = 5.0;
+    const EntityId wsId = proj.addEntity(ws);
+
+    ControlValveEntity cv;
+    cv.position = {5.0, 0.0};
+    cv.catalogValveId = "VALVE_25";
+    cv.zoneName = "Des499";
+    const EntityId cvId = proj.addEntity(cv);
+
+    OutletEntity out;
+    out.position = {10.0, 0.0};
+    out.catalogOutletId = "OUT_DP";
+    out.targetPressureM = 15.0;
+    out.flowLh = 360.0;
+    const EntityId outId = proj.addEntity(out);
+
+    addPipe(proj, wsId, cvId, false, "PIPE_50_MLZ");
+    addPipe(proj, cvId, outId, false, "PIPE_50_MLZ");
+
+    TapeEntity bad;
+    bad.startNodeId = cvId;
+    bad.catalogTapeId = "TAPE_16";
+    bad.vertices = {{5.0, 0.0}, {5.0, 10.0}};
+    proj.addEntity(bad);
+
+    const auto engine = createHydraulicDesignEngine();
+    const auto res = engine->runDesign(proj);
+    CHECK(!res.ok());
+    CHECK(hasDiag(res.diagnostics, "DES-499"));
+}
+
+TEST_CASE("Hydraulic engine: cavitation boundary at exactly -6.0 m vs below (§3.4 #3)") {
+    auto runAtHead = [](double headM) {
+        auto proj = makeBaseProject();
+        ValveCatalogItem v0;
+        v0.base.id = "VALVE_0";
+        v0.base.description = "Lossless valve";
+        v0.base.supplierCode = "SUP1";
+        v0.headlossConstant = 0.0;
+        v0.headlossIndex = 2.0;
+        v0.headlossIntercept = 0.0;
+        proj.catalog.valves.push_back(v0);
+
+        WaterSupplyEntity ws;
+        ws.position = {0.0, 0.0};
+        ws.headM = headM;
+        ws.staticHeadM = headM;
+        ws.maxFlowLs = 5.0;
+        const EntityId wsId = proj.addEntity(ws);
+
+        ControlValveEntity cv;
+        cv.position = {5.0, 0.0};
+        cv.catalogValveId = "VALVE_0";
+        cv.zoneName = "Suction";
+        const EntityId cvId = proj.addEntity(cv);
+
+        OutletEntity out;
+        out.position = {10.0, 0.0};
+        out.catalogOutletId = "OUT_DP";
+        out.targetPressureM = 15.0;
+        out.flowLh = 3.6;  // friction over 2 x 5 m of 50 mm pipe = 1.7e-7 m
+        const EntityId outId = proj.addEntity(out);
+
+        addPipe(proj, wsId, cvId, false, "PIPE_50_MLZ");
+        addPipe(proj, cvId, outId, false, "PIPE_50_MLZ");
+
+        const auto engine = createHydraulicDesignEngine();
+        return engine->runDesign(proj);
+    };
+
+    const auto atLimit = runAtHead(-6.0);
+    REQUIRE(atLimit.ok());
+    CHECK(hasDiag(atLimit.value->diagnostics, "REQ-NEG-PRESS"));
+    CHECK(!hasDiag(atLimit.value->diagnostics, "REQ-HYD-CAVITATION"));
+
+    const auto below = runAtHead(-6.01);
+    REQUIRE(below.ok());
+    CHECK(hasDiag(below.value->diagnostics, "REQ-HYD-CAVITATION"));
 }

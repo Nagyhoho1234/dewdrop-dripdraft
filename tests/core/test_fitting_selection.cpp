@@ -495,3 +495,26 @@ TEST_CASE("FittingSelection manual setEntityFittings, re-run overwrite, and batc
                  "CAP-PVC-15"),
              1);
 }
+
+TEST_CASE("FittingSelection never strips a non-permanent junction that feeds a tape") {
+    Project proj = makeBaseProject();
+    const EntityId j1 = addJunction(proj, 0.0, 0.0, true);
+    const EntityId jTape = addJunction(proj, 5.0, 0.0, false);
+    const EntityId j2 = addJunction(proj, 10.0, 0.0, true);
+    addPipe(proj, j1, jTape, "PIPE-PVC-Z-20");
+    addPipe(proj, jTape, j2, "PIPE-PVC-Z-20");
+
+    TapeEntity tape;
+    tape.startNodeId = jTape;
+    tape.vertices = {{5.0, 0.0}, {5.0, 20.0}};
+    const EntityId tapeId = proj.addEntity(std::move(tape));
+
+    auto engine = createFittingSelectionEngine();
+    auto res = engine->selectFittings(proj);
+    REQUIRE(res.ok());
+    CHECK_EQ(res.value->collinearJunctionsStripped, 0);
+    CHECK(proj.findEntity(jTape) != nullptr);
+    const auto* tapeAfter = std::get_if<TapeEntity>(proj.findEntity(tapeId));
+    REQUIRE(tapeAfter != nullptr);
+    CHECK(proj.findEntity(tapeAfter->startNodeId) != nullptr);
+}

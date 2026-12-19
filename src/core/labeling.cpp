@@ -71,6 +71,9 @@ int decimalsForStep(double step) {
 }
 
 std::string formatDouble(double value, std::optional<double> step) {
+    if (std::isinf(value)) {
+        return "--";  // e.g. "no upper limit" pressure windows (maxPressureM <= 0)
+    }
     if (!std::isfinite(value)) {
         return "0";
     }
@@ -1964,7 +1967,7 @@ LabelSettings LabelSettings::createDefaults() {
         ColorRgba{0, 0, 0, 255},
         false,
         false});
-
+
 
     // Milestone 13: tapes have their own label category (disabled by default).
     s.rules.push_back(LabelRule{

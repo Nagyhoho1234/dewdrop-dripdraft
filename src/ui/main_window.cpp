@@ -5271,6 +5271,7 @@ QString MainWindow::serializeUiSettingsJson() const {
         QJsonObject ie;
         ie.insert(QStringLiteral("csvGroupedById"), importExportSettings_.csvGroupedById);
         ie.insert(QStringLiteral("defaultContourHeightM"), importExportSettings_.defaultContourHeightM);
+        ie.insert(QStringLiteral("contourSimplifyToleranceM"), importExportSettings_.contourSimplifyToleranceM);
         ie.insert(QStringLiteral("defaultLayer"), QString::fromStdString(importExportSettings_.defaultLayer));
         ie.insert(QStringLiteral("elevationAttributeField"), QString::fromStdString(importExportSettings_.elevationAttributeField));
         ie.insert(QStringLiteral("forcedUtmZone"), importExportSettings_.forcedUtmZone);
@@ -5499,6 +5500,9 @@ void MainWindow::restoreUiSettingsJson(const std::string& jsonText) {
         }
         importExportSettings_.defaultContourHeightM =
             o.value(QStringLiteral("defaultContourHeightM")).toDouble(importExportSettings_.defaultContourHeightM);
+        importExportSettings_.contourSimplifyToleranceM = std::max(
+            0.0, o.value(QStringLiteral("contourSimplifyToleranceM"))
+                     .toDouble(importExportSettings_.contourSimplifyToleranceM));
         if (const QJsonValue fmv = o.value(QStringLiteral("fontMap")); fmv.isObject()) {
             importExportSettings_.fontMap.clear();
             const QJsonObject fmo = fmv.toObject();

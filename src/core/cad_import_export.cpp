@@ -34,8 +34,13 @@
 #ifdef DLL_EXPORT
 #undef DLL_EXPORT
 #endif
+#if __has_include(<libredwg/dwg.h>)
 #include <libredwg/dwg.h>
 #include <libredwg/dwg_api.h>
+#else
+#include <dwg.h>
+#include <dwg_api.h>
+#endif
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif

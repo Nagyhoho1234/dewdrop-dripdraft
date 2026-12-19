@@ -2,11 +2,11 @@ cff-version: 1.2.0
 title: "Dewdrop DripDraft"
 message: "If you use this software in your research or work, please cite it using the metadata below."
 type: software
-version: "1.0.0"
+version: "1.0.1"
 date-released: "2026-12-19"
 license: "GPL-3.0-or-later"
 repository-code: "https://github.com/Nagyhoho1234/dewdrop-dripdraft"
-url: "https://github.com/Nagyhoho1234/dewdrop-dripdraft/releases/tag/v1.0.0"
+url: "https://github.com/Nagyhoho1234/dewdrop-dripdraft/releases/tag/v1.0.1"
 abstract: >-
   Cross-platform C++20/Qt 6 desktop application for agricultural irrigation CAD
   drafting, hydraulic design, terrain-aware elevation interpolation, fitting

@@ -1,6 +1,6 @@
 {
   "title": "Dewdrop DripDraft: Cross-platform Agricultural Irrigation CAD and Hydraulic Design Desktop Application",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "upload_type": "software",
   "publication_date": "2026-12-19",
   "description": "Dewdrop DripDraft is a cross-platform C++20/Qt 6 desktop application for agricultural irrigation CAD drafting and hydraulic design. It supports 2D layout of pipes, drip tapes/laterals, emitters, sprinklers, valves, pumps, and electrical components; slope-aware elevation interpolation over TIN/contour terrain; zone flow, pressure, and valve/PRV headloss modeling; automatic fitting selection and BOM costing with assembly explosion; a SQLite-backed component catalog editor; and CAD/GIS interoperability (DXF, DWG via GNU LibreDWG, SHP, MIF, CSV/XYZ, PDF, PNG, JPG, BMP, TIFF, PCX, and WMF/EMF on Windows).",

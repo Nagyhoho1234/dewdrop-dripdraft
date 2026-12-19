@@ -65,7 +65,7 @@ Metadata for academic citation and Zenodo archiving is provided in [CITATION.cff
 @software{feher2026dewdrop,
   author  = {Fehér, Zsolt Zoltán},
   title   = {Dewdrop DripDraft},
-  version = {1.0.0},
+  version = {1.0.1},
   year    = {2026},
   license = {GPL-3.0-or-later},
   url     = {https://github.com/Nagyhoho1234/dewdrop-dripdraft}

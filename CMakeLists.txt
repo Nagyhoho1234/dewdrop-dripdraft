@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.24)
 # on the command line to opt into manifest mode.
 set(VCPKG_MANIFEST_MODE OFF CACHE BOOL "Use pre-installed classic vcpkg packages by default; pass -DVCPKG_MANIFEST_MODE=ON for manifest mode")
 
-project(IrrigationApp VERSION 1.0.0 LANGUAGES CXX)
+project(IrrigationApp VERSION 1.0.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

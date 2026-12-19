@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "irrigation/contracts/hydraulic_engine.hpp"
+#include "irrigation/contracts/number_format.hpp"
 #include "irrigation/contracts/terrain_areas.hpp"
 #include "irrigation/contracts/units.hpp"
 #include "test_harness.hpp"
@@ -1037,4 +1038,83 @@ TEST_CASE("WP7: an unset (non-finite) max allowable pressure prints an em dash, 
         }
     }
     CHECK(checked);
+}
+
+namespace {
+// Restores the process-wide display format when a test ends.
+struct DisplayFormatGuard {
+    DisplayNumberFormat saved = displayNumberFormat();
+    explicit DisplayFormatGuard(char decimal) { setDisplayNumberFormat(makeDisplayNumberFormat(decimal)); }
+    ~DisplayFormatGuard() { setDisplayNumberFormat(saved); }
+};
+}  // namespace
+
+TEST_CASE("P3: reports use the display decimal separator; CSV delimiter is ';' for decimal comma") {
+    auto gen = createHydraulicReportGenerator();
+    {
+        DisplayFormatGuard g(',');
+        const auto [proj, design] = buildAt01(UnitPreset::Metric);
+        const auto rep = gen->generateReport(HydraulicReportKind::ZoneFlow, proj, design);
+        REQUIRE(rep.sections.size() == 1);
+        // Generated numeric cells carry a decimal comma and never a point.
+        bool sawComma = false;
+        for (const auto& row : rep.sections.front().rows) {
+            for (const auto& cell : row.cells) {
+                if (cell.find(',') != std::string::npos) sawComma = true;
+            }
+        }
+        CHECK(sawComma);
+        const std::string csv = gen->formatReport(rep, ReportExportFormat::Csv);
+        CHECK(csv.find(';') != std::string::npos);
+        CHECK(csv.find("\",\"") == std::string::npos);
+        const auto firstLineEnd = csv.find('\n');
+        CHECK(csv.substr(0, firstLineEnd).find(',') == std::string::npos);
+    }
+    {
+        DisplayFormatGuard g('.');
+        const auto [proj, design] = buildAt01(UnitPreset::Metric);
+        const auto rep = gen->generateReport(HydraulicReportKind::ZoneFlow, proj, design);
+        const std::string csv = gen->formatReport(rep, ReportExportFormat::Csv);
+        CHECK(csv.find(';') == std::string::npos);
+        CHECK(csv.find(',') != std::string::npos);
+    }
+}
+
+TEST_CASE("P3: every human-readable format localizes numbers, XML stays machine-readable") {
+    auto gen = createHydraulicReportGenerator();
+    GeneratedReport rep;
+    rep.kind = HydraulicReportKind::DesignSummary;
+    rep.title = "T";
+    ReportSection sec;
+    sec.title = "S";
+    sec.metadata = {{"Total", "12,34 m"}};
+    sec.columns = {{"name", "Name; Zone", false}, {"flow", "Flow", true}};
+    sec.rows.push_back(ReportRow{{"Zone A1,5 a;b", "12,34"}});
+    sec.notes.push_back("Flow is 1,25 L/s");
+    rep.sections.push_back(sec);
+
+    DisplayFormatGuard g(',');
+    const std::string txt = gen->formatReport(rep, ReportExportFormat::Txt);
+    CHECK(txt.find("12,34") != std::string::npos);
+    const std::string html = gen->formatReport(rep, ReportExportFormat::Html);
+    CHECK(html.find("12,34") != std::string::npos);
+    const std::string rtf = gen->formatReport(rep, ReportExportFormat::Rtf);
+    CHECK(rtf.find("12,34") != std::string::npos);
+
+    // CSV: ';' delimiter, cells containing ';' are quoted.
+    const std::string csv = gen->formatReport(rep, ReportExportFormat::Csv);
+    CHECK(csv.find("\"Name; Zone\";Flow\n") != std::string::npos);
+    CHECK(csv.find("\"Zone A1,5 a;b\";12,34\n") != std::string::npos);
+
+    // TSV: tab delimiter, localized numbers.
+    const std::string tsv = gen->formatReport(rep, ReportExportFormat::Tsv);
+    CHECK(tsv.find("Zone A1,5 a;b\t12,34\n") != std::string::npos);
+
+    // XML (interchange): always '.', free text such as zone names untouched.
+    const std::string xml = gen->formatReport(rep, ReportExportFormat::Xml);
+    CHECK(xml.find(">12.34</cell>") != std::string::npos);
+    CHECK(xml.find("value=\"12.34 m\"") != std::string::npos);
+    CHECK(xml.find("1.25 L/s") != std::string::npos);
+    CHECK(xml.find("Zone A1,5 a;b") != std::string::npos);
+    CHECK(xml.find("12,34") == std::string::npos);
 }

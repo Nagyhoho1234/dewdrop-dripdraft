@@ -8,6 +8,7 @@
 #include "irrigation/contracts/bom_costing.hpp"
 #include "irrigation/contracts/catalog_store.hpp"
 #include "irrigation/contracts/hydraulic_reports.hpp"
+#include "irrigation/contracts/number_format.hpp"
 #include "test_harness.hpp"
 
 using namespace irrigation::core;
@@ -732,4 +733,46 @@ TEST_CASE("BOM report appends standard project header metadata when populated") 
     CHECK(hasMeta("Designer", "A. Engineer"));
     CHECK(hasMeta("Quote Number", "Q-42"));
     CHECK(hasMeta("Notes / Comments", "Verify main depth"));
+}
+
+namespace {
+// Restores the process-wide display format when a test ends.
+struct DisplayFormatGuard {
+    DisplayNumberFormat saved = displayNumberFormat();
+    explicit DisplayFormatGuard(char decimal) { setDisplayNumberFormat(makeDisplayNumberFormat(decimal)); }
+    ~DisplayFormatGuard() { setDisplayNumberFormat(saved); }
+};
+}  // namespace
+
+TEST_CASE("P3: BOM report uses the display decimal separator, CSV uses ';', XML stays '.'") {
+    Project proj = makeSampleProject();
+    for (auto& v : proj.catalog.valves) {
+        if (v.base.id == "VLV-20-EL") {
+            v.base.supplierCode = "SUPM";
+            v.base.wholesaleCost = 100.0;
+        }
+    }
+    proj.designParameters.defaultPricingType = PricingType::Multiplier;  // 100 * 1.2 * 0.9 = 108.00
+    auto engine = createBomCostingEngine();
+    auto gen = createHydraulicReportGenerator();
+
+    const auto resDot = engine->generateBomReport(BomReportKind::BomWithCosts, proj);
+    REQUIRE(resDot.ok());
+    const std::string csvDot = gen->formatReport(resDot.value->report, ReportExportFormat::Csv);
+    CHECK(csvDot.find("108.00") != std::string::npos);
+    CHECK(csvDot.find(';') == std::string::npos);
+
+    DisplayFormatGuard g(',');
+    const auto res = engine->generateBomReport(BomReportKind::BomWithCosts, proj);
+    REQUIRE(res.ok());
+    CHECK_NEAR(findBomLine(*res.value, "VLV-20-EL")->unitPrice, 108.0, 1e-9);
+    const std::string csv = gen->formatReport(res.value->report, ReportExportFormat::Csv);
+    CHECK(csv.find("108,00") != std::string::npos);
+    CHECK(csv.find("108.00") == std::string::npos);
+    CHECK(csv.find(';') != std::string::npos);
+    const std::string txt = gen->formatReport(res.value->report, ReportExportFormat::Txt);
+    CHECK(txt.find("108,00") != std::string::npos);
+    const std::string xml = gen->formatReport(res.value->report, ReportExportFormat::Xml);
+    CHECK(xml.find("108.00") != std::string::npos);
+    CHECK(xml.find("108,00") == std::string::npos);
 }

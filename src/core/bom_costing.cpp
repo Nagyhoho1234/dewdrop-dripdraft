@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "irrigation/contracts/hydraulics_models.hpp"
+#include "irrigation/contracts/number_format.hpp"
 #include "irrigation/contracts/terrain_areas.hpp"
 #include "irrigation/contracts/units.hpp"
 
@@ -179,17 +180,8 @@ constexpr std::size_t kMaxCostedUniqueItems = 2000;
 }
 
 [[nodiscard]] std::string formatFixed(double value, int decimals = 2) {
-    if (!std::isfinite(value)) {
-        return "-";
-    }
-    const double threshold = 0.5 * std::pow(10.0, -decimals);
-    if (std::fabs(value) < threshold) {
-        value = 0.0;
-    }
-    std::ostringstream oss;
-    oss.imbue(std::locale::classic());
-    oss << std::fixed << std::setprecision(decimals) << value;
-    return oss.str();
+    // User-facing: uses the display (system) decimal separator.
+    return formatDisplayFixed(value, decimals);
 }
 
 [[nodiscard]] std::string formatCurrency(double value) {

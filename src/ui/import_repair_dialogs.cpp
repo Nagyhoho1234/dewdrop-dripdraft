@@ -731,7 +731,8 @@ irrigation::core::ImportExportSettings ImportExportSettingsDialog::settings() co
     out.importColorCustom = importColorCustomRadio_->isChecked();
     out.importColorMapName = importColorMapCombo_->currentText().toStdString();
     out.colorMap.clear();
-    for (int r = 0; r < importColorTable_->rowCount(); ++r) {
+    // "Use Default Mapping" means no per-index overrides, whatever the (hidden) table holds.
+    for (int r = 0; out.importColorCustom && r < importColorTable_->rowCount(); ++r) {
         const QColor c = importColorTable_->item(r, 1)->data(Qt::UserRole).value<QColor>();
         if (c.isValid() && c != defaultAciColor(r)) {
             out.colorMap[r] = irrigation::core::ColorRgba{

@@ -81,6 +81,10 @@ public:
         QWidget* parent = nullptr);
     ~CatalogEditorWindow() override;
 
+    // When true (default, persisted in QSettings) deleting an item asks for confirmation.
+    void setWarnBeforeDelete(bool warn) { warnBeforeDelete_ = warn; }
+    [[nodiscard]] bool warnBeforeDelete() const { return warnBeforeDelete_; }
+
     // Synchronized preferences
     void setUnitPreset(irrigation::core::UnitPreset preset);
     [[nodiscard]] irrigation::core::UnitPreset unitPreset() const;
@@ -189,6 +193,10 @@ private slots:
     void onQuickSearchChanged(const QString& text);
     void onTableSelectionChanged();
     void onApplyChangesClicked();
+    bool applyInspectorChanges(Section section, std::size_t idx);
+    bool resolvePendingInspectorEdits();
+    bool selectItemByCatalogIndex(std::size_t catalogIdx);
+    void trackInspectorEdits(QWidget* root);
     void onNavFirstClicked();
     void onNavPrevClicked();
     void onNavNextClicked();
@@ -652,6 +660,10 @@ private:
     // Saved queries & catalog editor options (QSettings-backed)
     std::vector<std::pair<QString, QString>> savedQueries_;
     bool warnBeforeDelete_ = true;
+    bool inspectorDirty_ = false;
+    bool inspectorLoading_ = false;
+    std::optional<std::size_t> inspectedIndex_;
+    Section inspectedSection_ = Section::Pipes;
     bool showInternalErrors_ = true;
     bool showQueryTab_ = true;
 };

@@ -2548,6 +2548,7 @@ void CatalogEditorWindow::createCentralLayout() {
 
     auto* inspectorContent = new QWidget(scrollArea);
     createInspectorWidgets(inspectorContent);
+    trackInspectorEdits(inspectorContent);
     scrollArea->setWidget(inspectorContent);
     rightOuterLayout->addWidget(scrollArea, 1);
 
@@ -4018,6 +4019,16 @@ void CatalogEditorWindow::setInspectorEnabled(bool enabled) {
 void CatalogEditorWindow::refreshInspector() {
     const Section section = currentSection();
     const std::optional<std::size_t> optIdx = selectedItemIndex();
+    struct LoadGuard {
+        CatalogEditorWindow* w;
+        explicit LoadGuard(CatalogEditorWindow* win) : w(win) { w->inspectorLoading_ = true; }
+        ~LoadGuard() {
+            w->inspectorLoading_ = false;
+            w->inspectorDirty_ = false;
+        }
+    } loadGuard(this);
+    inspectedSection_ = section;
+    inspectedIndex_ = optIdx;
     inspectorTitleLabel_->setText(tr("Inspector — %1").arg(sectionDisplayName(section)));
 
     if (!optIdx.has_value()) {
@@ -5006,8 +5017,12 @@ void CatalogEditorWindow::onAddItemTriggered() {
 
     clearError();
     refreshAll();
-    if (itemTable_->rowCount() > 0) {
-        itemTable_->selectRow(itemTable_->rowCount() - 1);
+    // Select the NEW item by its catalog index: the visible row order may differ from
+    // catalog order (filter / sort), so the last visible row is not necessarily it.
+    const std::size_t newIdx = sectionItemCount(section) - 1;
+    if (!selectItemByCatalogIndex(newIdx) && !searchEdit_->text().isEmpty()) {
+        searchEdit_->clear();  // new item hidden by the active filter -> show everything
+        selectItemByCatalogIndex(newIdx);
     }
     statusBar()->showMessage(tr("Added item to %1").arg(sectionDisplayName(section)),
                              kDefaultStatusMessageMs);
@@ -5021,6 +5036,18 @@ void CatalogEditorWindow::onDeleteItemTriggered() {
     }
     const Section section = currentSection();
     const std::size_t idx = *optIdx;
+
+    if (warnBeforeDelete_) {
+        const QTableWidgetItem* keyItem = itemTable_->item(itemTable_->currentRow(), 0);
+        const QString what = keyItem ? keyItem->text() : QString();
+        const auto choice = QMessageBox::question(
+            this, tr("Delete Item"),
+            tr("Delete '%1' from %2?").arg(what, sectionDisplayName(section)),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (choice != QMessageBox::Yes) {
+            return;
+        }
+    }
 
     const Status st = session_->applyMutation(
         "Delete " + sectionDisplayName(section).toStdString(),
@@ -5356,6 +5383,18 @@ void CatalogEditorWindow::onBulkPriceUpdateTriggered() {
 }
 
 void CatalogEditorWindow::onSectionChanged(int row) {
+    if (inspectorDirty_ && static_cast<int>(inspectedSection_) != row &&
+        !resolvePendingInspectorEdits()) {
+        // User cancelled: go back to the section whose edits are pending.
+        const int back = static_cast<int>(inspectedSection_);
+        QSignalBlocker b1(groupList_);
+        QSignalBlocker b2(groupTabs_);
+        groupList_->setCurrentRow(back);
+        if (groupTabs_ && back < groupTabs_->count()) {
+            groupTabs_->setCurrentIndex(back);
+        }
+        return;
+    }
     if (groupTabs_ && row >= 0 && row < groupTabs_->count() && groupTabs_->currentIndex() != row) {
         QSignalBlocker blocker(groupTabs_);
         groupTabs_->setCurrentIndex(row);
@@ -5398,6 +5437,16 @@ void CatalogEditorWindow::onTableSelectionChanged() {
     if (refreshing_) {
         return;
     }
+    if (inspectorDirty_ && inspectedIndex_.has_value() &&
+        inspectedSection_ == currentSection() && selectedItemIndex() != inspectedIndex_) {
+        const std::size_t keep = *inspectedIndex_;
+        if (!resolvePendingInspectorEdits()) {
+            refreshing_ = true;
+            selectItemByCatalogIndex(keep);
+            refreshing_ = false;
+            return;
+        }
+    }
     refreshRecordNavigator();
     refreshSubPane();
     refreshInspector();
@@ -5410,9 +5459,10 @@ void CatalogEditorWindow::onApplyChangesClicked() {
     if (!optIdx.has_value()) {
         return;
     }
-    const Section section = currentSection();
-    const std::size_t idx = *optIdx;
+    applyInspectorChanges(currentSection(), *optIdx);
+}
 
+bool CatalogEditorWindow::applyInspectorChanges(Section section, std::size_t idx) {
     const Status st = session_->applyMutation(
         "Edit " + sectionDisplayName(section).toStdString(),
         [this, section, idx](CatalogSnapshot& cat) -> Status {
@@ -5777,13 +5827,72 @@ void CatalogEditorWindow::onApplyChangesClicked() {
 
     if (!st.ok()) {
         setError(st.error, formatStatusMessage(st, tr("Failed to apply changes.")));
-        return;
+        return false;
     }
 
     clearError();
+    inspectorDirty_ = false;
     refreshAll();
     statusBar()->showMessage(tr("Changes applied"), kDefaultStatusMessageMs);
     emit catalogChanged();
+    return true;
+}
+
+// Asks what to do with inspector edits that were not applied. Returns false when the
+// caller must abort (user cancelled, or Apply failed validation).
+bool CatalogEditorWindow::resolvePendingInspectorEdits() {
+    if (!inspectorDirty_ || !inspectedIndex_.has_value()) {
+        return true;
+    }
+    const QMessageBox::StandardButton choice = QMessageBox::question(
+        this, tr("Unapplied Changes"),
+        tr("The inspector has changes that were not applied.\nApply them before continuing?"),
+        QMessageBox::Apply | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Apply);
+    if (choice == QMessageBox::Apply) {
+        return applyInspectorChanges(inspectedSection_, *inspectedIndex_);
+    }
+    if (choice == QMessageBox::Discard) {
+        inspectorDirty_ = false;
+        return true;
+    }
+    return false;
+}
+
+bool CatalogEditorWindow::selectItemByCatalogIndex(std::size_t catalogIdx) {
+    for (int r = 0; r < itemTable_->rowCount(); ++r) {
+        const QTableWidgetItem* it = itemTable_->item(r, 0);
+        if (it && it->data(Qt::UserRole).toULongLong() == static_cast<qulonglong>(catalogIdx)) {
+            itemTable_->selectRow(r);
+            return true;
+        }
+    }
+    return false;
+}
+
+void CatalogEditorWindow::trackInspectorEdits(QWidget* root) {
+    auto mark = [this]() {
+        if (!inspectorLoading_ && !refreshing_) {
+            inspectorDirty_ = true;
+        }
+    };
+    for (auto* w : root->findChildren<QLineEdit*>()) {
+        connect(w, &QLineEdit::textEdited, this, mark);
+    }
+    for (auto* w : root->findChildren<QPlainTextEdit*>()) {
+        connect(w, &QPlainTextEdit::textChanged, this, mark);
+    }
+    for (auto* w : root->findChildren<QSpinBox*>()) {
+        connect(w, qOverload<int>(&QSpinBox::valueChanged), this, mark);
+    }
+    for (auto* w : root->findChildren<QDoubleSpinBox*>()) {
+        connect(w, qOverload<double>(&QDoubleSpinBox::valueChanged), this, mark);
+    }
+    for (auto* w : root->findChildren<QComboBox*>()) {
+        connect(w, qOverload<int>(&QComboBox::currentIndexChanged), this, mark);
+    }
+    for (auto* w : root->findChildren<QCheckBox*>()) {
+        connect(w, &QCheckBox::toggled, this, mark);
+    }
 }
 
 // ---------- Settings -> Units (FH-P1-14e) ----------
@@ -6049,7 +6158,13 @@ bool CatalogEditorWindow::findNextMatch(const QString& needle,
     const CatalogSnapshot& cat = session_->currentCatalog();
 
     std::vector<Section> sectionsToSearch;
-    if (scopeIndex == 0 && isComponentGroupSection(currentSection())) {
+    if (scopeIndex == 0 && !isComponentGroupSection(currentSection())) {
+        // "Current Section" on a non-component section (fitting matches, suppliers):
+        // there is nothing searchable there; do NOT widen to the whole catalog.
+        if (outStatus) *outStatus = tr("The current section has no component items to search.");
+        return false;
+    }
+    if (scopeIndex == 0) {
         sectionsToSearch.push_back(currentSection());
     } else {
         for (int i = 0; i < 18; ++i) {
@@ -6187,7 +6302,11 @@ int CatalogEditorWindow::replaceAllMatches(const QString& needle,
     }
     const Qt::CaseSensitivity cs =
         caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
-    const bool currentOnly = (scopeIndex == 0 && isComponentGroupSection(currentSection()));
+    if (scopeIndex == 0 && !isComponentGroupSection(currentSection())) {
+        if (outStatus) *outStatus = tr("The current section has no component items to replace.");
+        return 0;
+    }
+    const bool currentOnly = (scopeIndex == 0);
     const CatalogGroup curGrp = sectionToGroup(currentSection());
     int totalReplaced = 0;
     int itemsTouched = 0;
@@ -6634,13 +6753,15 @@ void CatalogEditorWindow::onNewAssemblyTriggered() {
                                  kDefaultStatusMessageMs);
         return;
     }
+    const std::size_t countBefore = sectionItemCount(section);
     onAddItemTriggered();
-    const std::optional<std::size_t> optIdx = selectedItemIndex();
-    if (!optIdx.has_value()) {
+    // Only the freshly appended item may be flagged; if Add failed, do nothing rather
+    // than marking whatever row happens to be selected.
+    if (sectionItemCount(section) != countBefore + 1) {
         return;
     }
     const CatalogGroup grp = sectionToGroup(section);
-    const std::size_t idx = *optIdx;
+    const std::size_t idx = countBefore;
     const Status st = session_->applyMutation(
         "Mark item as assembly",
         [grp, section, idx](CatalogSnapshot& cat) -> Status {
@@ -7292,6 +7413,22 @@ void CatalogEditorWindow::syncCurveFitPanel() {
     const Section section = currentSection();
     const std::optional<std::size_t> optIdx = selectedItemIndex();
     const CatalogSnapshot& cat = session_->currentCatalog();
+
+    // A fitted result belongs to the item that was selected when it was computed:
+    // drop it as soon as another item (or none) is selected so [=>] cannot overwrite
+    // a different item.
+    QString itemKey;
+    if (optIdx.has_value()) {
+        const CatalogItemBase* kb =
+            isComponentGroupSection(section) ? getBaseForSection(cat, section, *optIdx) : nullptr;
+        itemKey = QStringLiteral("%1:%2")
+                      .arg(static_cast<int>(section))
+                      .arg(kb ? QString::fromStdString(kb->id) : QString::number(*optIdx));
+    }
+    if (curveFitPanel_->property("fitItemKey").toString() != itemKey) {
+        curveFitPanel_->clearFitResult();
+        curveFitPanel_->setProperty("fitItemKey", itemKey);
+    }
 
     if (!optIdx.has_value()) {
         curveFitPanel_->clearCurrentCoefficients();

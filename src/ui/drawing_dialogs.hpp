@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <optional>
 #include <vector>
 
 #include <QColor>
@@ -11,10 +12,12 @@
 #include <QStringList>
 
 #include "irrigation/contracts/catalog.hpp"
+#include "irrigation/contracts/types.hpp"
 
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QFormLayout;
 class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
@@ -280,9 +283,16 @@ public:
                               QWidget* parent = nullptr);
     [[nodiscard]] int copies() const;
     [[nodiscard]] double spanAngleDeg() const;
+    // Shows editable "Center X / Center Y" rows (model metres) pre-filled with `centerM`.
+    // Without this call the dialog has no centre and center() is nullopt.
+    void setCenter(const irrigation::core::Point2D& centerM);
+    [[nodiscard]] std::optional<irrigation::core::Point2D> center() const;
 private:
     QSpinBox* copiesSpin_ = nullptr;
     QDoubleSpinBox* spanAngleSpin_ = nullptr;
+    QDoubleSpinBox* centerXSpin_ = nullptr;
+    QDoubleSpinBox* centerYSpin_ = nullptr;
+    QFormLayout* form_ = nullptr;
 };
 
 // 11. ArrayCopyDialog

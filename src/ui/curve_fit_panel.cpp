@@ -833,7 +833,12 @@ double CurveFitPanel::displayXToSi(double val) const {
         return irrigation::core::convertPressure(val, pUnit, PressureUnit::MeterHead);
     }
     const auto fUnit = static_cast<FlowUnit>(varUnitCombo_->currentData().toInt());
-    return irrigation::core::convertFlow(val, fUnit, FlowUnit::CubicMetersPerHour);
+    // Pump curves are H = A*Q^2 + B*Q + C with Q in L/s (METHODS §2; engine
+    // computePumpHeadGainM). Every other flow-on-X model (valve loss) is m3/h.
+    const FlowUnit siFlow = (currentModel() == CurveFitModel::PumpHead)
+                                ? FlowUnit::LitersPerSecond
+                                : FlowUnit::CubicMetersPerHour;
+    return irrigation::core::convertFlow(val, fUnit, siFlow);
 }
 
 double CurveFitPanel::displayYToSi(double val) const {

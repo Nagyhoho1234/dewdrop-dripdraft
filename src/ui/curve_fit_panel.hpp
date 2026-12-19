@@ -84,6 +84,9 @@ public:
     void setDataPoints(const std::vector<irrigation::core::DataPoint>& points);
     [[nodiscard]] std::vector<irrigation::core::DataPoint> dataPoints() const;
 
+    // Drops the last calculated fit (and disables [=>]) without touching the data points.
+    void clearFitResult() { clearCalculatedDisplay(); }
+
     bool runFit();
     [[nodiscard]] std::optional<irrigation::core::CurveFitResult> lastResult() const;
     [[nodiscard]] QString lastError() const;

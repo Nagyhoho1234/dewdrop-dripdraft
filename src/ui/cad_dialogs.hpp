@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -99,6 +100,15 @@ private:
     irrigation::core::EntityType entityType_ = irrigation::core::EntityType::GeometricPrimitive;
     bool isGeometric_ = false;
     bool isRectangle_ = false;
+    // Values of every QDoubleSpinBox as built from the entity. On OK only controls whose
+    // value differs from this are written back, so display rounding never leaks into
+    // the model (e.g. 1.6 L/h shown as 0.03 L/min must not become 1.8 L/h).
+    std::map<const QDoubleSpinBox*, double> initialSpinValues_;
+    [[nodiscard]] bool spinChanged(const QDoubleSpinBox* sp) const;
+    bool rectRotated_ = false;
+    irrigation::core::Point2D rectOrigMin_{0.0, 0.0};
+    double rectOrigWidthM_ = 0.0;
+    double rectOrigHeightM_ = 0.0;
     bool isText_ = false;
     bool applied_ = false;
 

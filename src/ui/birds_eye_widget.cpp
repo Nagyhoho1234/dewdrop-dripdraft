@@ -150,7 +150,9 @@ void BirdsEyeWidget::paintEvent(QPaintEvent* /*event*/) {
     painter.setPen(QPen(border, 1.0));
     painter.drawRect(rect().adjusted(0, 0, -1, -1));
 
-    const Transform tf = computeTransform();
+    const Transform tf = (dragMode_ == DragMode::PanInsideBox && dragTransformValid_)
+                             ? dragTransform_
+                             : computeTransform();
     if (!tf.valid) {
         return;
     }
@@ -220,6 +222,8 @@ void BirdsEyeWidget::mousePressEvent(QMouseEvent* event) {
         const QRectF vr = viewportRectMini(tf);
         if (vr.isValid() && vr.contains(event->position()) && viewport_) {
             dragMode_ = DragMode::PanInsideBox;
+            dragTransform_ = tf;
+            dragTransformValid_ = true;
             const auto vb = viewport_->currentViewBounds();
             if (vb.valid) {
                 const auto cursorWorld = miniToWorld(tf, event->position());
@@ -248,7 +252,7 @@ void BirdsEyeWidget::mouseMoveEvent(QMouseEvent* event) {
         }
 
         if (dragMode_ == DragMode::PanInsideBox && dragMoved_ && viewport_) {
-            const Transform tf = computeTransform();
+            const Transform tf = dragTransformValid_ ? dragTransform_ : computeTransform();
             if (tf.valid) {
                 const auto cursorWorld = miniToWorld(tf, dragCurrentPos_);
                 viewport_->gotoWorldCoords(irrigation::core::Point2D{
@@ -272,6 +276,7 @@ void BirdsEyeWidget::mouseReleaseEvent(QMouseEvent* event) {
         dragCurrentPos_ = event->position();
         dragMode_ = DragMode::None;
         dragMoved_ = false;
+        dragTransformValid_ = false;
         unsetCursor();
 
         if (viewport_) {

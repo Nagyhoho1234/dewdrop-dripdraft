@@ -713,11 +713,35 @@ RadialCopyDialog::RadialCopyDialog(int defaultCopies,
     spanAngleSpin_->setValue(defaultSpanAngleDeg);
     form->addRow(tr("Number of Copies:"), copiesSpin_);
     form->addRow(tr("Span Angle:"), spanAngleSpin_);
+    form_ = form;
     root->addLayout(form);
     root->addWidget(makeOkCancel(this));
 }
 int RadialCopyDialog::copies() const { return copiesSpin_->value(); }
 double RadialCopyDialog::spanAngleDeg() const { return spanAngleSpin_->value(); }
+void RadialCopyDialog::setCenter(const irrigation::core::Point2D& centerM) {
+    if (!centerXSpin_) {
+        centerXSpin_ = new QDoubleSpinBox(this);
+        centerXSpin_->setObjectName(QStringLiteral("radialCenterXSpin"));
+        centerYSpin_ = new QDoubleSpinBox(this);
+        centerYSpin_->setObjectName(QStringLiteral("radialCenterYSpin"));
+        for (auto* sp : {centerXSpin_, centerYSpin_}) {
+            sp->setRange(-1e9, 1e9);
+            sp->setDecimals(4);
+            sp->setSuffix(QStringLiteral(" m"));
+        }
+        form_->addRow(tr("Center X:"), centerXSpin_);
+        form_->addRow(tr("Center Y:"), centerYSpin_);
+    }
+    centerXSpin_->setValue(centerM.x);
+    centerYSpin_->setValue(centerM.y);
+}
+std::optional<irrigation::core::Point2D> RadialCopyDialog::center() const {
+    if (!centerXSpin_) {
+        return std::nullopt;
+    }
+    return irrigation::core::Point2D{centerXSpin_->value(), centerYSpin_->value()};
+}
 
 // ============================================================================
 // 11. ArrayCopyDialog
@@ -799,12 +823,14 @@ ResizeDialog::ResizeDialog(double scaleFactor,
     anchorXSpin_ = new QDoubleSpinBox(this);
     anchorXSpin_->setRange(-1e7, 1e7);
     anchorXSpin_->setDecimals(3);
+    anchorXSpin_->setSuffix(QStringLiteral(" m"));  // values are model metres
     anchorXSpin_->setValue(anchorX);
     anchorXSpin_->setEnabled(specifyCoordinates);
 
     anchorYSpin_ = new QDoubleSpinBox(this);
     anchorYSpin_->setRange(-1e7, 1e7);
     anchorYSpin_->setDecimals(3);
+    anchorYSpin_->setSuffix(QStringLiteral(" m"));
     anchorYSpin_->setValue(anchorY);
     anchorYSpin_->setEnabled(specifyCoordinates);
 

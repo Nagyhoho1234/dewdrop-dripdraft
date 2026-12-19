@@ -26,6 +26,17 @@
 
 namespace irrigation::core {
 
+namespace {
+// Decimal-safe rounding: a quotient within 1e-9 (relative) of an integer is
+// treated as that integer, so 7084.000000000001 does not ceil to 7085.
+[[nodiscard]] double ceilTolerant(double q) {
+    return std::ceil(q - 1e-9 * std::max(1.0, std::fabs(q)));
+}
+[[nodiscard]] double roundHalfUpTolerant(double q) {
+    return std::floor(q + 0.5 + 1e-9 * std::max(1.0, std::fabs(q)));
+}
+}  // namespace
+
 PipeTakeoffCalculation computePipeTakeoff(
     const PipeCatalogItem& pipeItem,
     double rawLength3dM,
@@ -46,23 +57,28 @@ PipeTakeoffCalculation computePipeTakeoff(
     out.lengthWithAllowanceM = l1;
 
     const double l2 = (out.roundingStepM > 0.0 && out.rawLength3dM > 0.0)
-                          ? std::ceil(l1 / out.roundingStepM - 1e-12) * out.roundingStepM
+                          ? ceilTolerant(l1 / out.roundingStepM) * out.roundingStepM
                           : l1;
     out.roundedLengthM = l2;
-    out.zoneRoundedLengthM = std::floor(l1 + 0.5);
+    out.zoneRoundedLengthM = roundHalfUpTolerant(l1);
 
-    if (out.rollLengthM > 0.0 && out.rawLength3dM > 0.0) {
-        out.wholeRolls =
-            static_cast<int>(std::ceil(l2 / out.rollLengthM - 1e-12));
-        if (pipeItem.priceBasis == PriceBasis::PerRoll) {
-            out.extendedCost = static_cast<double>(out.wholeRolls) * out.unitPrice;
+    const bool perRoll = (pipeItem.priceBasis == PriceBasis::PerRoll);
+    const auto priceFor = [&](double length, int& rollsOut, double& costOut) {
+        if (out.rollLengthM > 0.0 && out.rawLength3dM > 0.0) {
+            rollsOut = static_cast<int>(ceilTolerant(length / out.rollLengthM));
+            costOut = perRoll ? static_cast<double>(rollsOut) * out.unitPrice
+                              : static_cast<double>(rollsOut) * out.rollLengthM * out.unitPrice;
         } else {
-            out.extendedCost =
-                static_cast<double>(out.wholeRolls) * out.rollLengthM * out.unitPrice;
+            rollsOut = 0;
+            costOut = perRoll ? 0.0 : length * out.unitPrice;
         }
-    } else {
-        out.wholeRolls = 0;
-        out.extendedCost = l2 * out.unitPrice;
+    };
+    priceFor(l2, out.wholeRolls, out.extendedCost);
+    priceFor(out.zoneRoundedLengthM, out.zoneWholeRolls, out.zoneExtendedCost);
+    if (perRoll && !(out.rollLengthM > 0.0) && out.rawLength3dM > 0.0) {
+        out.warning = "Pipe '" + out.pipeId +
+                      "' is priced per roll but its Pipe/Fitting Match entry has no Roll/Len; "
+                      "it cannot be priced and is costed at 0.";
     }
 
     return out;
@@ -773,7 +789,8 @@ void accumulateEntityIntoBucket(const Project& project,
     const CatalogIndex& idx,
     const Project& project,
     bool useZoneRoundedPipeLength,
-    double& outGrandTotal) {
+    double& outGrandTotal,
+    std::vector<Diagnostic>* diags = nullptr) {
     std::vector<BomLineItem> items;
     items.reserve(accum.size());
     outGrandTotal = 0.0;
@@ -802,9 +819,15 @@ void accumulateEntityIntoBucket(const Project& project,
                 line.quantity = useZoneRoundedPipeLength ? calc.zoneRoundedLengthM
                                                          : calc.roundedLengthM;
                 line.unitLabel = "m";
-                line.rolls = calc.wholeRolls;
+                line.rolls = useZoneRoundedPipeLength ? calc.zoneWholeRolls : calc.wholeRolls;
                 line.unitPrice = calc.unitPrice;
-                line.extendedPrice = calc.extendedCost;
+                line.extendedPrice =
+                    useZoneRoundedPipeLength ? calc.zoneExtendedCost : calc.extendedCost;
+                if (diags != nullptr && !calc.warning.empty()) {
+                    addDiagnostic(*diags, DiagnosticSeverity::Warning,
+                                  ErrorCode::InvalidArgument, "BOM-ROLL-LEN-MISSING",
+                                  calc.warning);
+                }
             } else {
                 line.quantity = rawQty;
                 line.unitLabel = "m";
@@ -820,9 +843,15 @@ void accumulateEntityIntoBucket(const Project& project,
                 line.quantity = useZoneRoundedPipeLength ? calc.zoneRoundedLengthM
                                                          : calc.roundedLengthM;
                 line.unitLabel = "m";
-                line.rolls = calc.wholeRolls;
+                line.rolls = useZoneRoundedPipeLength ? calc.zoneWholeRolls : calc.wholeRolls;
                 line.unitPrice = calc.unitPrice;
-                line.extendedPrice = calc.extendedCost;
+                line.extendedPrice =
+                    useZoneRoundedPipeLength ? calc.zoneExtendedCost : calc.extendedCost;
+                if (diags != nullptr && !calc.warning.empty()) {
+                    addDiagnostic(*diags, DiagnosticSeverity::Warning,
+                                  ErrorCode::InvalidArgument, "BOM-ROLL-LEN-MISSING",
+                                  calc.warning);
+                }
             } else {
                 line.quantity = rawQty;
                 line.unitLabel = "m";
@@ -1114,7 +1143,7 @@ public:
 
         const bool useZoneRounding = (kind == BomReportKind::ZoneMainlineBom);
         result.items = buildBomLines(totalAccum, idx, project, useZoneRounding,
-                                     result.grandTotalCost);
+                                     result.grandTotalCost, &result.report.diagnostics);
 
         switch (kind) {
             case BomReportKind::Bom: {
@@ -1175,7 +1204,8 @@ public:
                     double secTotal = 0.0;
                     const auto secItems =
                         buildBomLines(it->second, idx, project,
-                                      /*useZoneRoundedPipeLength=*/true, secTotal);
+                                      /*useZoneRoundedPipeLength=*/true, secTotal,
+                                      &result.report.diagnostics);
                     ReportSection sec;
                     sec.title = secName;
                     sec.metadata.push_back(
@@ -1437,6 +1467,23 @@ public:
             }
         }
 
+        // Entities are accumulated into several buckets (total, per zone, per
+        // junction), so the same warning can be raised repeatedly: dedupe.
+        {
+            auto& dg = result.report.diagnostics;
+            std::vector<Diagnostic> unique;
+            for (auto& d : dg) {
+                const bool seen = std::any_of(
+                    unique.begin(), unique.end(), [&](const Diagnostic& u) {
+                        return u.severity == d.severity && u.code == d.code &&
+                               u.ruleId == d.ruleId && u.message == d.message;
+                    });
+                if (!seen) {
+                    unique.push_back(std::move(d));
+                }
+            }
+            dg = std::move(unique);
+        }
         return Result<BomReportResult>::success(std::move(result));
     }
 };

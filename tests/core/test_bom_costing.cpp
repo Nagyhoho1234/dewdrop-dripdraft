@@ -146,6 +146,63 @@ TEST_CASE("DEC-12 computePipeTakeoff allowance, rounding order, and PerLength vs
     CHECK_NEAR(rNoRoll.extendedCost, 55.0 * 3.0, 1e-9);
 }
 
+TEST_CASE("WP6 BOM decimal-safe rounding, zone rolls from rounded length, per-roll without roll length") {
+    PipeCatalogItem pipe;
+    pipe.base.id = "P-WP6";
+    pipe.base.wholesaleCost = 2.0;
+    pipe.pipeType = "LDP";
+    DesignParameters params;
+    params.defaultPricingType = PricingType::Wholesale;
+
+    // 64.4 m + 10% = 70.84 (fp: 70.84000000000001) with 0.01 rounding -> 70.84, not 70.85.
+    PipeFittingMatchEntry rule;
+    rule.pipeType = "LDP";
+    rule.extraAllowancePct = 10.0;
+    rule.roundingM = 0.01;
+    const auto a = computePipeTakeoff(pipe, 64.4, &rule, params, {});
+    CHECK_NEAR(a.roundedLengthM, 70.84, 1e-9);
+
+    // 180 m + 10% = 198 m, roll 6 -> exactly 33 rolls (not 34).
+    rule.roundingM = 0.0;
+    rule.rollLengthM = 6.0;
+    const auto b = computePipeTakeoff(pipe, 180.0, &rule, params, {});
+    CHECK_EQ(b.wholeRolls, 33);
+    CHECK_NEAR(b.extendedCost, 33.0 * 6.0 * 2.0, 1e-9);
+
+    // 60 m + 2.5% = 61.5 -> half-up 62 (Zone/Mainline).
+    PipeFittingMatchEntry rule2;
+    rule2.pipeType = "LDP";
+    rule2.extraAllowancePct = 2.5;
+    const auto c = computePipeTakeoff(pipe, 60.0, &rule2, params, {});
+    CHECK_NEAR(c.zoneRoundedLengthM, 62.0, 1e-9);
+
+    // Zone rolls/cost use the integer-rounded length: 100.4 m, r=10, roll 100.
+    // Zone length = 100 -> 1 roll; normal report L2 = 110 -> 2 rolls.
+    PipeFittingMatchEntry rule3;
+    rule3.pipeType = "LDP";
+    rule3.roundingM = 10.0;
+    rule3.rollLengthM = 100.0;
+    const auto d = computePipeTakeoff(pipe, 100.4, &rule3, params, {});
+    CHECK_NEAR(d.zoneRoundedLengthM, 100.0, 1e-9);
+    CHECK_EQ(d.zoneWholeRolls, 1);
+    CHECK_NEAR(d.zoneExtendedCost, 100.0 * 2.0, 1e-9);
+    CHECK_EQ(d.wholeRolls, 2);
+    CHECK_NEAR(d.roundedLengthM, 110.0, 1e-9);
+
+    // Per-roll price with no Roll/Len: warning, not 100 m * roll price.
+    PipeCatalogItem rollPipe = pipe;
+    rollPipe.priceBasis = PriceBasis::PerRoll;
+    rollPipe.base.wholesaleCost = 50.0;
+    PipeFittingMatchEntry rule4;
+    rule4.pipeType = "LDP";
+    const auto e = computePipeTakeoff(rollPipe, 100.0, &rule4, params, {});
+    CHECK(!e.warning.empty());
+    CHECK_NEAR(e.extendedCost, 0.0, 1e-12);
+    const auto g = computePipeTakeoff(pipe, 100.0, &rule4, params, {});
+    CHECK(g.warning.empty());
+    CHECK_NEAR(g.extendedCost, 200.0, 1e-9);
+}
+
 TEST_CASE("DEC-11 BOM with Costs pricing modes and header label") {
     Project proj = makeSampleProject();
     // Point valve to multiplied supplier for clear pricing difference.

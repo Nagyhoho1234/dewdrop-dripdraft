@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 IrrigationApp Contributors
 
+#include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <vector>
 
 #include "irrigation/contracts/layers.hpp"
 #include "irrigation/contracts/plotting.hpp"
@@ -390,4 +393,92 @@ TEST_CASE("placePlotLayout applies 1+spacingPct/100 row pitch and spills legends
     // Verify row pitch: 3.5 * (1 + 50/100) = 5.25 mm (no overlap!).
     CHECK_NEAR(yTitleA - yEntryInA, 5.25, 1e-4);
     CHECK(foundEntryInB);
+}
+namespace {
+
+// Y positions (mm at 1:100) of PLOT_LEGEND texts inside [yLo, yHi], top-down.
+std::vector<double> legendYs(const Project& proj, const PlotLayoutInstance& inst, double yLo,
+                             double yHi, double xLo, double xHi) {
+    std::vector<double> ys;
+    for (EntityId id : inst.createdEntityIds) {
+        const auto* geo = std::get_if<GeometricPrimitiveEntity>(proj.findEntity(id));
+        if (!geo || geo->styleName != "PLOT_LEGEND" || geo->points.empty()) continue;
+        const double x = geo->points.front().x * 10.0;
+        const double y = geo->points.front().y * 10.0;
+        if (x >= xLo && x <= xHi && y >= yLo && y <= yHi) ys.push_back(y);
+    }
+    std::sort(ys.begin(), ys.end(), std::greater<double>());
+    return ys;
+}
+
+PlotTemplate makeLegendTemplate() {
+    PlotTemplate tpl;
+    tpl.name = "WP6 Legend";
+    tpl.paperSize = PaperSize::A3;
+    tpl.orientation = PageOrientation::Landscape;
+    tpl.activeAreaMm = {10.0, 10.0, 300.0, 270.0};
+    return tpl;
+}
+
+}  // namespace
+
+TEST_CASE("WP6 legend rows are spaced by the drawn 3.0 mm row height (not the 3.5 mm title)") {
+    Project proj = makePlotTestProject();
+    auto engine = createPlotLayoutEngine();
+    PlotTemplate tpl = makeLegendTemplate();
+    LegendSpec lg;
+    lg.kind = LegendKind::Pipe;
+    lg.order = LegendOrder::DiameterAscending;
+    lg.betweenLineSpacingPct = 100.0;
+    lg.boundsMm = {320.0, 100.0, 80.0, 100.0};
+    lg.title = "Pipes";
+    tpl.legends = {lg};
+    PlotContext ctx;
+    ctx.printScaleDenominator = 100.0;
+    const auto res = engine->placePlotLayout(proj, tpl, ctx, Point2D{0.0, 0.0}, true);
+    REQUIRE(res.ok());
+    const auto ys = legendYs(proj, *res.value, 90.0, 210.0, 315.0, 405.0);
+    REQUIRE(ys.size() >= 3);  // title + >= 2 pipe rows
+    CHECK_NEAR(ys[0] - ys[1], 3.5 * 2.0, 1e-4);  // title step
+    CHECK_NEAR(ys[1] - ys[2], 3.0 * 2.0, 1e-4);  // row pitch = 3.0 mm * (1 + 100/100)
+}
+
+TEST_CASE("WP6 legacy legends (all orderIndex defaulted) each list every entry; zero-height box does not swallow rows") {
+    Project proj = makePlotTestProject();
+    auto engine = createPlotLayoutEngine();
+    PlotContext ctx;
+    ctx.printScaleDenominator = 100.0;
+
+    // Legacy: two same-kind boxes, orderIndex left at 1 -> both show all entries.
+    PlotTemplate tpl = makeLegendTemplate();
+    LegendSpec a;
+    a.kind = LegendKind::Pipe;
+    a.order = LegendOrder::DiameterAscending;
+    a.boundsMm = {320.0, 200.0, 80.0, 12.0};
+    a.title = "A";
+    LegendSpec b = a;
+    b.boundsMm = {420.0, 200.0, 80.0, 12.0};
+    b.title = "B";
+    tpl.legends = {a, b};
+    const auto res = engine->placePlotLayout(proj, tpl, ctx, Point2D{0.0, 0.0}, true);
+    REQUIRE(res.ok());
+    const auto left = legendYs(proj, *res.value, 0.0, 400.0, 315.0, 415.0);
+    const auto right = legendYs(proj, *res.value, 0.0, 400.0, 415.0, 515.0);
+    CHECK(left.size() >= 3);
+    CHECK_EQ(left.size(), right.size());
+
+    // Explicit orderIndex: a zero-height first box keeps only its title; rows spill on.
+    Project proj2 = makePlotTestProject();
+    LegendSpec z = a;
+    z.boundsMm = {320.0, 200.0, 80.0, 0.0};
+    z.orderIndex = 1;
+    LegendSpec n = b;
+    n.boundsMm = {420.0, 100.0, 80.0, 100.0};
+    n.orderIndex = 2;
+    PlotTemplate tpl2 = makeLegendTemplate();
+    tpl2.legends = {z, n};
+    const auto res2 = engine->placePlotLayout(proj2, tpl2, ctx, Point2D{0.0, 0.0}, true);
+    REQUIRE(res2.ok());
+    CHECK_EQ(legendYs(proj2, *res2.value, 0.0, 400.0, 315.0, 415.0).size(), std::size_t{1});
+    CHECK(legendYs(proj2, *res2.value, 0.0, 400.0, 415.0, 515.0).size() >= 3);
 }

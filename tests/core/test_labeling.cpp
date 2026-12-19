@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <vector>
 #include <cmath>
 #include <locale>
 #include <string>
@@ -534,4 +536,217 @@ TEST_CASE("Labeling: 7-operator arithmetic, div/mod-by-zero safety, and lengthAl
     // Verify default lengthAllowance is 0.9.
     const LabelSettings defaults = LabelSettings::createDefaults();
     CHECK_NEAR(defaults.lengthAllowance, 0.9, 1e-9);
+}
+// ---------------- WP6 regression tests ----------------
+
+namespace {
+
+Project makeStraightPipeProject(double lengthM, EntityId& pipeIdOut,
+                                const std::string& userAttrs = {}) {
+    Project proj = Project::createNew(UnitPreset::Metric);
+    HydraulicJunctionEntity j1;
+    j1.position = {0.0, 0.0};
+    HydraulicJunctionEntity j2;
+    j2.position = {lengthM, 0.0};
+    const EntityId a = proj.addEntity(j1);
+    const EntityId b = proj.addEntity(j2);
+    PipeEntity pipe;
+    pipe.startNodeId = a;
+    pipe.endNodeId = b;
+    pipe.base.userAttributes = userAttrs;
+    pipeIdOut = proj.addEntity(pipe);
+    return proj;
+}
+
+}  // namespace
+
+TEST_CASE("WP6 label rounding: half-way goes away from zero (0.35 step 0.1 -> 0.4)") {
+    CHECK_NEAR(roundToStep(0.35, 0.1), 0.4, 1e-12);
+    CHECK_NEAR(roundToStep(-0.35, 0.1), -0.4, 1e-12);
+    CHECK_NEAR(roundToStep(2.675, 0.01), 2.68, 1e-12);
+    EntityId pid = 0;
+    Project proj = makeStraightPipeProject(0.35, pid);
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0.1#", proj, pid), std::string("0.4"));
+}
+
+TEST_CASE("WP6 label arithmetic: unbracketed signed/exponent operands and both modifier orders") {
+    EntityId pid = 0;
+    Project proj = makeStraightPipeProject(12.5, pid, "W=2.5;ZONE=North");
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH*1e-3#", proj, pid), std::string("0.013"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH+-5#", proj, pid), std::string("7.5"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH--5#", proj, pid), std::string("17.5"));
+    // Spec order: #KW;step<op><operand>#  (step applied to the result).
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0.1+5#", proj, pid), std::string("17.5"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;1*2#", proj, pid), std::string("25"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0.001+[10]#", proj, pid), std::string("22.500"));
+    // Legacy order still works.
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH+5;1#", proj, pid), std::string("18"));
+    // Garbage stays literal.
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;abc+5#", proj, pid),
+             std::string("#LENGTH;abc+5#"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH+5+3#", proj, pid),
+             std::string("#LENGTH+5+3#"));
+}
+
+TEST_CASE("WP6 label arithmetic: USER<TAG> / USERTAG as left operand") {
+    EntityId pid = 0;
+    Project proj = makeStraightPipeProject(12.5, pid, "W=2.5;ZONE=North");
+    CHECK_EQ(evaluateEntityLabelTemplate("#USER<W>*2#", proj, pid), std::string("5"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#USERW+1#", proj, pid), std::string("3.5"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#USER<W>+[#LENGTH#]#", proj, pid), std::string("15"));
+    // Non-numeric tag: no arithmetic is applied (whole text is looked up as a tag,
+    // which does not exist -> empty, as before); plain tag still resolves.
+    CHECK_EQ(evaluateEntityLabelTemplate("#USER<ZONE>+1#", proj, pid), std::string());
+    CHECK_EQ(evaluateEntityLabelTemplate("#USER<ZONE>#", proj, pid), std::string("North"));
+}
+
+TEST_CASE("WP6 combined labels: arithmetic cannot bypass **** for hydraulic keywords") {
+    Project proj = makeLabelTestProject();
+    HydraulicJunctionEntity j;
+    j.position = {0.0, 0.0};
+    const EntityId j1 = proj.addEntity(j);
+    j.position = {10.0, 0.0};
+    const EntityId j2 = proj.addEntity(j);
+    j.position = {20.0, 0.0};
+    const EntityId j3 = proj.addEntity(j);
+    PipeEntity p;
+    p.catalogPipeId = "P-PVC-25";
+    PipeHydraulicResult hy;
+    hy.flowLs = 1.5;
+    p.hydraulicResult = hy;
+    p.startNodeId = j1;
+    p.endNodeId = j2;
+    proj.addEntity(p);
+    p.startNodeId = j2;
+    p.endNodeId = j3;
+    proj.addEntity(p);
+
+    LabelSettings settings;
+    settings.combinePipeLabels = true;
+    settings.checkLabelLength = false;
+    settings.rules.push_back(LabelRule{EntityType::Pipe, true,
+                                       "#HY_FLOW#|#HY_FLOW*2#|#HY_FLOW;0.1+1#|#LENGTH+[#HY_FLOW#]#|#LENGTH*2#",
+                                       "ANNOTATIONS", 0.25});
+    auto engine = createLabelingEngine();
+    const auto res = engine->createLabels(proj, settings);
+    REQUIRE(res.ok());
+    REQUIRE(res.value->labelsCreated == 1);
+    const auto* lbl =
+        std::get_if<GeometricPrimitiveEntity>(proj.findEntity(res.value->labelEntityIds.front()));
+    REQUIRE(lbl != nullptr);
+    CHECK_EQ(lbl->text, std::string("****|****|****|****|40"));
+}
+
+namespace {
+
+// Chain of 10 m pipes with successive directions `anglesDeg`; pipes are inserted
+// in `insertOrder` so entity ids differ in relation to the geometric order.
+std::vector<std::string> combinedTexts(const std::vector<double>& anglesDeg,
+                                       const std::vector<int>& insertOrder, double tolDeg) {
+    Project proj = Project::createNew(UnitPreset::Metric);
+    PipeCatalogItem cat;
+    cat.base.id = "P-X";
+    cat.nominalDiameterMm = 25.0;
+    proj.catalog.pipes.push_back(cat);
+    std::vector<EntityId> nodes;
+    Point2D pos{0.0, 0.0};
+    HydraulicJunctionEntity j;
+    j.position = pos;
+    nodes.push_back(proj.addEntity(j));
+    for (double a : anglesDeg) {
+        const double r = a * 3.14159265358979323846 / 180.0;
+        pos = {pos.x + 10.0 * std::cos(r), pos.y + 10.0 * std::sin(r)};
+        j.position = pos;
+        nodes.push_back(proj.addEntity(j));
+    }
+    for (int k : insertOrder) {
+        PipeEntity p;
+        p.catalogPipeId = "P-X";
+        p.startNodeId = nodes[static_cast<std::size_t>(k)];
+        p.endNodeId = nodes[static_cast<std::size_t>(k) + 1];
+        proj.addEntity(p);
+    }
+    LabelSettings settings;
+    settings.combinePipeLabels = true;
+    settings.combineAngleToleranceDeg = tolDeg;
+    settings.checkLabelLength = false;
+    settings.rules.push_back(
+        LabelRule{EntityType::Pipe, true, "#LENGTH;0.1#", "ANNOTATIONS", 0.25});
+    auto engine = createLabelingEngine();
+    const auto res = engine->createLabels(proj, settings);
+    std::vector<std::string> out;
+    for (EntityId id : res.value->labelEntityIds) {
+        out.push_back(std::get<GeometricPrimitiveEntity>(*proj.findEntity(id)).text);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("WP6 Combine Pipe Labels: no tolerance accumulation, seed-order independent, strict <") {
+    // 0 / 4 / 8 degrees, tolerance 5: the 8-degree pipe is 8 > 5 from the run's reference.
+    const std::vector<std::string> expected = {"10.0", "20.0"};
+    CHECK(combinedTexts({0.0, 4.0, 8.0}, {0, 1, 2}, 5.0) == expected);
+    CHECK(combinedTexts({0.0, 4.0, 8.0}, {1, 0, 2}, 5.0) == expected);
+    CHECK(combinedTexts({0.0, 4.0, 8.0}, {2, 1, 0}, 5.0) == expected);
+    // All within tolerance of the reference: one label.
+    CHECK(combinedTexts({0.0, 3.0, 2.0}, {1, 2, 0}, 5.0) == std::vector<std::string>{"30.0"});
+    // Deflection exactly at tolerance does not merge (strict <): 0 then 45 with tol 45.
+    CHECK(combinedTexts({0.0, 45.0}, {0, 1}, 45.0) ==
+          std::vector<std::string>({"10.0", "10.0"}));
+}
+
+TEST_CASE("WP6 updateLabels honours lengthAllowance when rescaling pipe label height") {
+    EntityId pid = 0;
+    Project proj = makeStraightPipeProject(2.0, pid);
+    LabelSettings settings;
+    settings.checkLabelLength = true;
+    settings.lengthAllowance = 0.5;
+    settings.rules.push_back(
+        LabelRule{EntityType::Pipe, true, "#LENGTH;0.1##LENUNIT#", "ANNOTATIONS", 0.5});
+    auto engine = createLabelingEngine();
+    const auto created = engine->createLabels(proj, settings);
+    REQUIRE(created.ok());
+    const EntityId lid = created.value->labelEntityIds.front();
+    const double h0 = std::get<GeometricPrimitiveEntity>(*proj.findEntity(lid)).textHeightM;
+    // "2.0m": width 4*0.5*0.6 = 1.2 m > 0.5*2 = 1.0 m -> scaled to 0.5*1.0/1.2.
+    CHECK_NEAR(h0, 0.5 * 1.0 / 1.2, 1e-9);
+    const auto updated = engine->updateLabels(proj, settings);
+    REQUIRE(updated.ok());
+    const double h1 = std::get<GeometricPrimitiveEntity>(*proj.findEntity(lid)).textHeightM;
+    CHECK_NEAR(h1, h0, 1e-9);
+}
+
+TEST_CASE("WP6 createPipeReductions: short middle pipe keeps both reducer symbols") {
+    Project proj = makeLabelTestProject();
+    auto engine = createLabelingEngine();
+    HydraulicJunctionEntity j;
+    j.position = {0.0, 0.0};
+    const EntityId a = proj.addEntity(j);
+    j.position = {10.0, 0.0};
+    const EntityId b = proj.addEntity(j);
+    j.position = {11.0, 0.0};  // 1 m middle pipe
+    const EntityId c = proj.addEntity(j);
+    j.position = {21.0, 0.0};
+    const EntityId d = proj.addEntity(j);
+    PipeEntity p;
+    p.catalogPipeId = "P-PVC-50";
+    p.startNodeId = a;
+    p.endNodeId = b;
+    proj.addEntity(p);
+    p.catalogPipeId = "P-PVC-25";
+    p.startNodeId = b;
+    p.endNodeId = c;
+    proj.addEntity(p);
+    p.catalogPipeId = "P-PVC-50";
+    p.startNodeId = c;
+    p.endNodeId = d;
+    proj.addEntity(p);
+
+    const auto res = engine->createPipeReductions(proj, "HYDRAULIC_LABELS");
+    REQUIRE(res.ok());
+    CHECK_EQ(res.value->reductionsCreated, 2);
+    const auto again = engine->createPipeReductions(proj, "HYDRAULIC_LABELS");
+    CHECK_EQ(again.value->reductionsCreated, 0);
 }

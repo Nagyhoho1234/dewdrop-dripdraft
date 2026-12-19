@@ -1075,7 +1075,33 @@ std::string evaluateTemplateWithData(const std::string& templateText,
             const std::string stepStr = inner.substr(semiPos + 1);
             step = parsePositiveDoubleStrict(stepStr);
             if (!step.has_value()) {
-                invalidStep = true;
+                // Spec order #KW;step<op><operand>#: numeric step prefix followed
+                // by the arithmetic suffix.
+                std::size_t n = 0;
+                while (n < stepStr.size() &&
+                       (std::isdigit(static_cast<unsigned char>(stepStr[n])) ||
+                        stepStr[n] == '.')) {
+                    ++n;
+                }
+                if (n + 2 < stepStr.size() &&
+                    (stepStr[n] == 'e' || stepStr[n] == 'E')) {
+                    std::size_t m = n + 1;
+                    if (stepStr[m] == '+' || stepStr[m] == '-') ++m;
+                    std::size_t d0 = m;
+                    while (m < stepStr.size() &&
+                           std::isdigit(static_cast<unsigned char>(stepStr[m]))) {
+                        ++m;
+                    }
+                    if (m > d0) n = m;
+                }
+                const auto lead = parsePositiveDoubleStrict(stepStr.substr(0, n));
+                if (n > 0 && n < stepStr.size() && lead.has_value() &&
+                    std::string("+-*/^|%").find(stepStr[n]) != std::string::npos) {
+                    step = lead;
+                    expr += stepStr.substr(n);
+                } else {
+                    invalidStep = true;
+                }
             }
         }
 
@@ -1100,9 +1126,14 @@ std::string evaluateTemplateWithData(const std::string& templateText,
                    ch == '^' || ch == '|' || ch == '%';
         };
 
+        bool combinedBlocked = false;
+        const auto isBlockedHy = [&](const std::string& k) {
+            const std::string u = toUpperAscii(trimAscii(k));
+            return data.isCombined && (u.rfind("HY_", 0) == 0 || u == "ACTFLOW");
+        };
         const std::string upperExpr = toUpperAscii(expr);
-        const bool isUserTag = upperExpr.size() > 4 && upperExpr.rfind("USER", 0) == 0;
-        if (!isUserTag) {
+        const bool startsUser = upperExpr.size() > 4 && upperExpr.rfind("USER", 0) == 0;
+        {
             std::size_t opPos = std::string::npos;
             int bDepth = 0;
             for (std::size_t k = 0; k < expr.size(); ++k) {
@@ -1113,7 +1144,13 @@ std::string evaluateTemplateWithData(const std::string& templateText,
                     break;
                 }
             }
-            if (opPos != std::string::npos) {
+            // USER<TAG> may be the left operand; a tag containing an operator
+            // character that does not resolve to a number stays a plain tag.
+            const bool userLhsNumeric =
+                startsUser && opPos != std::string::npos && opPos > 4 &&
+                resolveNumericPlanKeywordRaw(expr.substr(0, opPos), data, units)
+                    .has_value();
+            if (opPos != std::string::npos && (!startsUser || userLhsNumeric)) {
                 hasArithmetic = true;
                 if (opPos == 0 || opPos + 1 >= expr.size()) {
                     invalidArithmetic = true;
@@ -1121,7 +1158,7 @@ std::string evaluateTemplateWithData(const std::string& templateText,
                     keyword = expr.substr(0, opPos);
                     op = expr[opPos];
                     const std::string rhsStr = expr.substr(opPos + 1);
-                    if (!isNumericPlanKeyword(toUpperAscii(keyword))) {
+                    if (!startsUser && !isNumericPlanKeyword(toUpperAscii(keyword))) {
                         invalidArithmetic = true;
                     } else if (rhsStr.size() >= 3 && rhsStr.front() == '[' &&
                                rhsStr.back() == ']') {
@@ -1131,10 +1168,13 @@ std::string evaluateTemplateWithData(const std::string& templateText,
                             inside.back() == '#') {
                             const std::string otherKw =
                                 inside.substr(1, inside.size() - 2);
+                            if (isBlockedHy(otherKw)) {
+                                combinedBlocked = true;
+                            }
                             const auto resolvedRhs =
                                 resolveNumericPlanKeywordRaw(otherKw, data, units);
                             if (!resolvedRhs.has_value()) {
-                                invalidArithmetic = true;
+                                if (!combinedBlocked) invalidArithmetic = true;
                             } else {
                                 rhsVal = *resolvedRhs;
                             }
@@ -1147,9 +1187,10 @@ std::string evaluateTemplateWithData(const std::string& templateText,
                             }
                         }
                     } else {
+                        // Unbracketed numeric operand, may be signed / exponent
+                        // form (#LENGTH*1e-3#, #LENGTH+-5#).
                         const auto parsedOffset = parseDoubleStrict(rhsStr);
-                        if (!parsedOffset.has_value() ||
-                            rhsStr.find_first_of("+-*/^|%") != std::string::npos) {
+                        if (!parsedOffset.has_value()) {
                             invalidArithmetic = true;
                         } else {
                             rhsVal = *parsedOffset;
@@ -1157,6 +1198,9 @@ std::string evaluateTemplateWithData(const std::string& templateText,
                     }
                 }
             }
+        }
+        if (hasArithmetic && !invalidArithmetic && isBlockedHy(keyword)) {
+            combinedBlocked = true;
         }
 
         if (invalidArithmetic) {
@@ -1166,7 +1210,11 @@ std::string evaluateTemplateWithData(const std::string& templateText,
         }
 
         std::string resolved;
-        if (hasArithmetic) {
+        if (hasArithmetic && combinedBlocked) {
+            // Hydraulic results cannot be aggregated over a combined run, with
+            // or without arithmetic applied.
+            out.append("****");
+        } else if (hasArithmetic) {
             // Compute arithmetic on exact unrounded values before 3-dp or ;step rounding.
             const auto baseNum = resolveNumericPlanKeywordRaw(keyword, data, units);
             if (!baseNum.has_value()) {
@@ -1303,20 +1351,6 @@ double undirectedAngleDiffDeg(double aDeg, double bDeg) {
     return diff;
 }
 
-bool arePipesCollinearAndMergeable(const PipeEntity& a,
-                                   const PipeGeometryInfo& ga,
-                                   const PipeEntity& b,
-                                   const PipeGeometryInfo& gb,
-                                   double angleTolDeg) {
-    if (!ga.valid || !gb.valid) {
-        return false;
-    }
-    if (a.catalogPipeId != b.catalogPipeId) {
-        return false;
-    }
-    return undirectedAngleDiffDeg(ga.rawDirAngleDeg, gb.rawDirAngleDeg) <= angleTolDeg;
-}
-
 const LabelRule* findRuleForType(const LabelSettings& settings, EntityType type) {
     for (const auto& rule : settings.rules) {
         if (rule.targetType == type && rule.enabled && !rule.templateText.empty()) {
@@ -1397,70 +1431,109 @@ public:
                 }
             }
 
+            // Combine: connected same-catalog pipes joined at a plain junction
+            // (exactly two pipes) form a chain. Each chain is walked from a
+            // canonical end (lowest pipe id) and cut into runs whose direction
+            // stays within tolerance (strict <) of the run's FIRST segment, a
+            // fixed reference, so the result does not depend on seed order.
+            std::unordered_map<EntityId, std::vector<EntityId>> runOf;
+            if (settings.combinePipeLabels) {
+                std::sort(pipeIds.begin(), pipeIds.end());
+                std::unordered_map<EntityId, std::vector<EntityId>> nbrs;
+                for (EntityId pid : pipeIds) {
+                    const auto* pipe = std::get_if<PipeEntity>(project.findEntity(pid));
+                    if (!pipe || !pipeGeoms[pid].valid) {
+                        continue;
+                    }
+                    auto& list = nbrs[pid];
+                    for (EntityId nodeId : {pipe->startNodeId, pipe->endNodeId}) {
+                        if (nodeId == kInvalidEntityId) {
+                            continue;
+                        }
+                        const EntityVariant* nodeEnt = project.findEntity(nodeId);
+                        if (!nodeEnt ||
+                            getEntityType(*nodeEnt) != EntityType::HydraulicJunction) {
+                            continue;
+                        }
+                        const auto it = nodeToPipes.find(nodeId);
+                        if (it == nodeToPipes.end() || it->second.size() != 2) {
+                            continue;
+                        }
+                        for (EntityId nextId : it->second) {
+                            if (nextId == pid) {
+                                continue;
+                            }
+                            const auto* nextPipe =
+                                std::get_if<PipeEntity>(project.findEntity(nextId));
+                            if (!nextPipe || !pipeGeoms[nextId].valid ||
+                                nextPipe->catalogPipeId != pipe->catalogPipeId) {
+                                continue;
+                            }
+                            if (std::find(list.begin(), list.end(), nextId) == list.end()) {
+                                list.push_back(nextId);
+                            }
+                        }
+                    }
+                    std::sort(list.begin(), list.end());
+                }
+                std::unordered_set<EntityId> walked;
+                const auto walkFrom = [&](EntityId start) {
+                    std::vector<EntityId> chain;
+                    EntityId cur = start;
+                    while (!walked.contains(cur)) {
+                        walked.insert(cur);
+                        chain.push_back(cur);
+                        EntityId next = kInvalidEntityId;
+                        for (EntityId n : nbrs[cur]) {
+                            if (!walked.contains(n)) {
+                                next = n;
+                                break;
+                            }
+                        }
+                        if (next == kInvalidEntityId) {
+                            break;
+                        }
+                        cur = next;
+                    }
+                    std::vector<EntityId> run;
+                    double refAngle = 0.0;
+                    for (EntityId pid : chain) {
+                        const double ang = pipeGeoms[pid].rawDirAngleDeg;
+                        if (run.empty()) {
+                            refAngle = ang;
+                        } else if (!(undirectedAngleDiffDeg(refAngle, ang) <
+                                     settings.combineAngleToleranceDeg)) {
+                            for (EntityId r : run) runOf[r] = run;
+                            run.clear();
+                            refAngle = ang;
+                        }
+                        run.push_back(pid);
+                    }
+                    for (EntityId r : run) runOf[r] = run;
+                };
+                // Open chains first (from their lowest-id end), then closed loops.
+                for (EntityId pid : pipeIds) {
+                    if (!walked.contains(pid) && nbrs.contains(pid) &&
+                        nbrs[pid].size() <= 1) {
+                        walkFrom(pid);
+                    }
+                }
+                for (EntityId pid : pipeIds) {
+                    if (!walked.contains(pid) && nbrs.contains(pid)) {
+                        walkFrom(pid);
+                    }
+                }
+            }
+
             std::unordered_set<EntityId> visited;
             for (EntityId seedId : pipeIds) {
                 if (visited.contains(seedId)) {
                     continue;
                 }
                 std::vector<EntityId> group;
-                if (settings.combinePipeLabels) {
-                    std::queue<EntityId> q;
-                    q.push(seedId);
-                    visited.insert(seedId);
-                    // METHODS_AND_ALGORITHMS.md §11 #1: track cumulative angular
-                    // deflection relative to the chain's seed segment direction.
-                    const PipeGeometryInfo seedGeom = pipeGeoms[seedId];
-                    while (!q.empty()) {
-                        const EntityId curId = q.front();
-                        q.pop();
-                        group.push_back(curId);
-
-                        const auto* curPipe = std::get_if<PipeEntity>(project.findEntity(curId));
-                        if (!curPipe) {
-                            continue;
-                        }
-                        const auto& curGeom = pipeGeoms[curId];
-                        for (EntityId nodeId : {curPipe->startNodeId, curPipe->endNodeId}) {
-                            if (nodeId == kInvalidEntityId) {
-                                continue;
-                            }
-                            // Only combine across hydraulic junctions (never across valves/outlets/etc.).
-                            const EntityVariant* nodeEnt = project.findEntity(nodeId);
-                            if (!nodeEnt || getEntityType(*nodeEnt) != EntityType::HydraulicJunction) {
-                                continue;
-                            }
-                            const auto it = nodeToPipes.find(nodeId);
-                            if (it == nodeToPipes.end() || it->second.size() != 2) {
-                                continue;
-                            }
-                            for (EntityId nextId : it->second) {
-                                if (nextId == curId || visited.contains(nextId)) {
-                                    continue;
-                                }
-                                const auto* nextPipe =
-                                    std::get_if<PipeEntity>(project.findEntity(nextId));
-                                if (!nextPipe) {
-                                    continue;
-                                }
-                                const auto& nextGeom = pipeGeoms[nextId];
-                                if (arePipesCollinearAndMergeable(
-                                        *curPipe,
-                                        curGeom,
-                                        *nextPipe,
-                                        nextGeom,
-                                        settings.combineAngleToleranceDeg) &&
-                                    arePipesCollinearAndMergeable(
-                                        *curPipe,
-                                        seedGeom,
-                                        *nextPipe,
-                                        nextGeom,
-                                        settings.combineAngleToleranceDeg)) {
-                                    visited.insert(nextId);
-                                    q.push(nextId);
-                                }
-                            }
-                        }
-                    }
+                if (settings.combinePipeLabels && runOf.contains(seedId)) {
+                    group = runOf[seedId];
+                    for (EntityId g : group) visited.insert(g);
                     std::sort(group.begin(), group.end());
                 } else {
                     visited.insert(seedId);
@@ -1659,7 +1732,8 @@ public:
             lbl->textHeightM =
                 targetType == EntityType::Pipe
                     ? adjustTextHeightForLength(
-                          rule->textHeightM, newText, totalPipeLen, settings.checkLabelLength)
+                          rule->textHeightM, newText, totalPipeLen, settings.checkLabelLength,
+                          settings.lengthAllowance)
                     : rule->textHeightM;
 
             if (movedDist > settings.moveToleranceM) {
@@ -1790,7 +1864,9 @@ public:
 
             // Idempotence check: skip if a PIPE_REDUCTION already exists near either
             // the placed offset location or the junction itself.
-            const double idempTol = std::max(0.25, offsetM + 0.15);
+            // Only an existing symbol at (essentially) the same spot counts; a
+            // wide radius would suppress real symbols on short middle pipes.
+            constexpr double idempTol = 1e-3;
             bool alreadyExists = false;
             for (const Point2D& existing : existingReductions) {
                 if (std::hypot(existing.x - placedPos.x, existing.y - placedPos.y) <= 1e-3 ||
@@ -1908,7 +1984,11 @@ double roundToStep(double value, double step) {
     if (step <= 0.0 || !std::isfinite(step) || !std::isfinite(value)) {
         return value;
     }
-    return std::round(value / step) * step;
+    // Half-way cases must round away from zero even though value/step is
+    // inexact (0.35/0.1 = 3.4999999999999996): nudge by a relative epsilon.
+    const double q = value / step;
+    const double eps = 1e-9 * std::max(1.0, std::abs(q));
+    return std::round(q + (q < 0.0 ? -eps : eps)) * step;
 }
 
 std::string evaluateEntityLabelTemplate(

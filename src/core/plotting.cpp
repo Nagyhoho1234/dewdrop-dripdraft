@@ -911,13 +911,29 @@ public:
                 std::stable_sort(indices.begin(), indices.end(), [&](std::size_t a, std::size_t b) {
                     return tpl.legends[a].orderIndex < tpl.legends[b].orderIndex;
                 });
-                const auto& entries = perLegendEntries[indices.front()];
+                // Legacy templates never had orderIndex (all default to 1): each
+                // legend box of the same kind then lists its own entries in full
+                // instead of splitting one list across boxes.
+                const bool spill =
+                    indices.size() > 1 &&
+                    std::any_of(indices.begin(), indices.end(), [&](std::size_t i) {
+                        return tpl.legends[i].orderIndex != 1;
+                    });
+                const auto* sharedEntries = &perLegendEntries[indices.front()];
                 std::size_t entryIdx = 0;
                 for (std::size_t boxPos = 0; boxPos < indices.size(); ++boxPos) {
                     const auto& lg = tpl.legends[indices[boxPos]];
-                    const double lineHeightMm = 3.5;
-                    const double stepMm =
-                        lineHeightMm * (1.0 + std::max(0.0, lg.betweenLineSpacingPct) / 100.0);
+                    const auto& entries =
+                        spill ? *sharedEntries : perLegendEntries[indices[boxPos]];
+                    if (!spill) {
+                        entryIdx = 0;
+                    }
+                    constexpr double lineHeightMm = 3.5;  // title text height
+                    constexpr double rowHeightMm = 3.0;   // entry text height
+                    const double spacingFactor =
+                        1.0 + std::max(0.0, lg.betweenLineSpacingPct) / 100.0;
+                    const double titleStepMm = lineHeightMm * spacingFactor;
+                    const double stepMm = rowHeightMm * spacingFactor;
                     double cursorYMm = lg.boundsMm.yMm + lg.boundsMm.heightMm - lineHeightMm;
 
                     if (!lg.title.empty()) {
@@ -931,17 +947,19 @@ public:
                             worldOrigin.x + lg.boundsMm.xMm * mmToM,
                             worldOrigin.y + cursorYMm * mmToM}};
                         inst.createdEntityIds.push_back(project.addEntity(std::move(titleEnt)));
-                        cursorYMm -= stepMm;
+                        cursorYMm -= titleStepMm;
                     }
 
                     const double minCursorY =
                         (lg.boundsMm.heightMm > 0.0)
                             ? (lg.boundsMm.yMm + 0.5 * lineHeightMm)
                             : -std::numeric_limits<double>::infinity();
-                    const bool isLastBox = (boxPos + 1 >= indices.size());
+                    const bool isLastBox = !spill || (boxPos + 1 >= indices.size());
 
                     while (entryIdx < entries.size()) {
-                        if (!isLastBox && cursorYMm < minCursorY) {
+                        // A non-last box without a height has no room for rows.
+                        if (!isLastBox &&
+                            (!(lg.boundsMm.heightMm > 0.0) || cursorYMm < minCursorY)) {
                             break;
                         }
                         const auto& entry = entries[entryIdx++];
@@ -953,7 +971,7 @@ public:
                         entryEnt.text = entry.detail.empty()
                                             ? entry.label
                                             : (entry.label + " (" + entry.detail + ")");
-                        entryEnt.textHeightM = 3.0 * mmToM;
+                        entryEnt.textHeightM = rowHeightMm * mmToM;
                         entryEnt.points = {Point2D{
                             worldOrigin.x + lg.boundsMm.xMm * mmToM,
                             worldOrigin.y + cursorYMm * mmToM}};

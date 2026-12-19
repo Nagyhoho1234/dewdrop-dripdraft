@@ -55,6 +55,13 @@ struct PipeTakeoffCalculation {
     PriceBasis priceBasis = PriceBasis::PerLength;
     double unitPrice = 0.0;
     double extendedCost = 0.0;
+    // Zone / Mainline BOM variant (no Rounding step; length rounded half-up to
+    // an integer): rolls and cost are computed from that rounded length.
+    int zoneWholeRolls = 0;
+    double zoneExtendedCost = 0.0;
+    // Non-empty when the line cannot be priced faithfully (e.g. per-roll price
+    // but no Roll/Len); such lines are costed at 0.
+    std::string warning;
 
     bool operator==(const PipeTakeoffCalculation& other) const = default;
 };

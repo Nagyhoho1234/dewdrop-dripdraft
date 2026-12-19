@@ -589,3 +589,107 @@ TEST_CASE("WP7: resizeEntity with a negative scale reflects arc and ellipse angl
     REQUIRE(editor->resizeEntity(p, el2, -1.0, 1.0, {0.0, 0.0}).ok());
     CHECK_NEAR(std::get<GeometricPrimitiveEntity>(*p.findEntity(el2)).rotationDeg, 150.0, 1e-9);
 }
+
+// ---------------------------------------------------------------------------
+// R1 (2026-12-19 final review): Rotate / Move Vertex keep tapes attached (mirror Move).
+// ---------------------------------------------------------------------------
+namespace {
+
+struct R1TapeFixture {
+    Project p = Project::createNew();
+    EntityId j0 = kInvalidEntityId;    // (0,0)
+    EntityId j = kInvalidEntityId;     // (10,0), feeds the tapes
+    EntityId pipe = kInvalidEntityId;  // j0 - j
+    EntityId label = kInvalidEntityId; // AUTO_LABEL on the pipe
+    EntityId tape = kInvalidEntityId;  // (10,0) -> (10,5)
+    EntityId tape2 = kInvalidEntityId; // (10,0) -> (15,0)
+
+    R1TapeFixture() {
+        HydraulicJunctionEntity a; a.position = {0.0, 0.0};
+        HydraulicJunctionEntity b; b.position = {10.0, 0.0};
+        j0 = p.addEntity(a);
+        j = p.addEntity(b);
+        PipeEntity pe; pe.startNodeId = j0; pe.endNodeId = j;
+        pipe = p.addEntity(pe);
+        GeometricPrimitiveEntity lbl;
+        lbl.kind = GeometricPrimitiveKind::Text;
+        lbl.styleName = "AUTO_LABEL";
+        lbl.points = {{5.0, 0.5}};
+        lbl.text = "x";
+        lbl.base.userAttributes = "AUTO_LABEL;TARGET=" + std::to_string(pipe) + ";ORIG=5.0,0.5";
+        label = p.addEntity(lbl);
+        TapeEntity t; t.startNodeId = j; t.vertices = {{10.0, 0.0}, {10.0, 5.0}};
+        tape = p.addEntity(t);
+        TapeEntity t2; t2.startNodeId = j; t2.vertices = {{10.0, 0.0}, {15.0, 0.0}};
+        tape2 = p.addEntity(t2);
+    }
+    [[nodiscard]] Point2D jPos() const {
+        return std::get<HydraulicJunctionEntity>(*p.findEntity(j)).position;
+    }
+    [[nodiscard]] const TapeEntity& t(EntityId id) const {
+        return std::get<TapeEntity>(*p.findEntity(id));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("R1 rotating a tape feed junction drags the tapes' inlet vertex") {
+    R1TapeFixture f;
+    auto editor = createGeometryEditor();
+    // 90 deg CCW about the origin: (10,0) -> (0,10).
+    REQUIRE(editor->rotateEntities(f.p, {f.j}, {0.0, 0.0}, 90.0).ok());
+    CHECK_NEAR(f.jPos().x, 0.0, 1e-9);
+    CHECK_NEAR(f.jPos().y, 10.0, 1e-9);
+    CHECK_NEAR(f.t(f.tape).vertices[0].x, 0.0, 1e-9);
+    CHECK_NEAR(f.t(f.tape).vertices[0].y, 10.0, 1e-9);
+    CHECK_NEAR(f.t(f.tape).vertices[1].x, 10.0, 1e-12);  // rest of the tape stays
+    CHECK_NEAR(f.t(f.tape).vertices[1].y, 5.0, 1e-12);
+    CHECK_NEAR(f.t(f.tape2).vertices[0].y, 10.0, 1e-9);
+    CHECK_NEAR(f.t(f.tape2).vertices[1].x, 15.0, 1e-12);
+    // The pipe j0-j was stretched (only j rotated): its auto-label goes, as with Move.
+    CHECK(f.p.findEntity(f.label) == nullptr);
+}
+
+TEST_CASE("R1 rotating a tape drags its feed node") {
+    R1TapeFixture f;
+    auto editor = createGeometryEditor();
+    // 90 deg CCW about the origin: (10,0)->(0,10), (10,5)->(-5,10); the feed node must follow.
+    REQUIRE(editor->rotateEntities(f.p, {f.tape}, {0.0, 0.0}, 90.0).ok());
+    CHECK_NEAR(f.t(f.tape).vertices[0].x, 0.0, 1e-9);
+    CHECK_NEAR(f.t(f.tape).vertices[0].y, 10.0, 1e-9);
+    CHECK_NEAR(f.t(f.tape).vertices[1].x, -5.0, 1e-9);
+    CHECK_NEAR(f.t(f.tape).vertices[1].y, 10.0, 1e-9);
+    CHECK_NEAR(f.jPos().x, 0.0, 1e-9);
+    CHECK_NEAR(f.jPos().y, 10.0, 1e-9);
+    // The other tape fed by the same node keeps its inlet on the node.
+    CHECK_NEAR(f.t(f.tape2).vertices[0].x, 0.0, 1e-9);
+    CHECK_NEAR(f.t(f.tape2).vertices[0].y, 10.0, 1e-9);
+    CHECK_NEAR(f.t(f.tape2).vertices[1].x, 15.0, 1e-12);
+}
+
+TEST_CASE("R1 moving tape vertex 0 moves the feed node (inlet stays attached)") {
+    R1TapeFixture f;
+    auto editor = createGeometryEditor();
+    REQUIRE(editor->moveVertex(f.p, f.tape, 0, {12.0, 1.0}).ok());
+    CHECK_NEAR(f.jPos().x, 12.0, 1e-12);
+    CHECK_NEAR(f.jPos().y, 1.0, 1e-12);
+    CHECK_NEAR(f.t(f.tape).vertices[0].x, 12.0, 1e-12);
+    CHECK_NEAR(f.t(f.tape).vertices[0].y, 1.0, 1e-12);
+    CHECK_NEAR(f.t(f.tape).vertices[1].y, 5.0, 1e-12);
+    CHECK_NEAR(f.t(f.tape2).vertices[0].x, 12.0, 1e-12);
+    CHECK_NEAR(f.t(f.tape2).vertices[0].y, 1.0, 1e-12);
+    CHECK_NEAR(f.t(f.tape2).vertices[1].x, 15.0, 1e-12);
+    CHECK(f.p.findEntity(f.label) == nullptr);  // pipe stretched
+
+    // Other vertices still move alone.
+    REQUIRE(editor->moveVertex(f.p, f.tape, 1, {20.0, 20.0}).ok());
+    CHECK_NEAR(f.t(f.tape).vertices[1].x, 20.0, 1e-12);
+    CHECK_NEAR(f.jPos().x, 12.0, 1e-12);
+
+    // A free tape (no feed node) just moves its vertex.
+    TapeEntity free; free.vertices = {{50.0, 0.0}, {60.0, 0.0}};
+    const EntityId freeId = f.p.addEntity(free);
+    REQUIRE(editor->moveVertex(f.p, freeId, 0, {51.0, 1.0}).ok());
+    CHECK_NEAR(f.t(freeId).vertices[0].x, 51.0, 1e-12);
+    CHECK_NEAR(f.jPos().x, 12.0, 1e-12);
+}

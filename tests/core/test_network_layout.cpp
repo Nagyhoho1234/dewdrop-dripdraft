@@ -11,6 +11,7 @@
 #include "irrigation/contracts/curve_fitting.hpp"
 #include "irrigation/contracts/geometry_cad.hpp"
 #include "irrigation/contracts/network_layout.hpp"
+#include "irrigation/contracts/number_format.hpp"
 #include "irrigation/contracts/project.hpp"
 #include "test_harness.hpp"
 
@@ -957,4 +958,231 @@ TEST_CASE("WP5 ConnectOutlets connects an outlet near a non-junction pipe end") 
     CHECK(res.value->connectedCount == 1);
     REQUIRE(res.value->createdPipeIds.size() == 1);
     CHECK_NEAR(wp5PipeLength(proj, res.value->createdPipeIds[0]), 0.1, 1e-9);
+}
+
+// ---------------------------------------------------------------------------
+// R1 (2026-12-19 final review): sprayline residuals and tape feed junctions.
+// ---------------------------------------------------------------------------
+namespace {
+
+bool r1NoSelfLoops(const Project& proj) {
+    for (const auto& [_, ent] : proj.entities) {
+        if (const auto* p = std::get_if<PipeEntity>(&ent)) {
+            if (p->startNodeId == p->endNodeId) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+EntityId r1JunctionAt(const Project& proj, double x, double y) {
+    for (const auto& [id, ent] : proj.entities) {
+        if (const auto* j = std::get_if<HydraulicJunctionEntity>(&ent)) {
+            if (std::hypot(j->position.x - x, j->position.y - y) < 1e-9) {
+                return id;
+            }
+        }
+    }
+    return kInvalidEntityId;
+}
+
+EntityId r1AddTape(Project& proj, EntityId feed, const Point2D& a, const Point2D& b) {
+    TapeEntity tape;
+    tape.startNodeId = feed;
+    tape.vertices = {a, b};
+    return proj.addEntity(std::move(tape));
+}
+
+EntityId r1AddLabel(Project& proj, EntityId target) {
+    GeometricPrimitiveEntity label;
+    label.kind = GeometricPrimitiveKind::Text;
+    label.styleName = "AUTO_LABEL";
+    label.text = "L";
+    label.points = {{0.0, 0.0}};
+    label.base.userAttributes =
+        "AUTO_LABEL;TARGET=" + std::to_string(target) + ";ORIG=0.000000,0.000000";
+    return proj.addEntity(std::move(label));
+}
+
+std::string r1LabelAttrs(const Project& proj, EntityId labelId) {
+    const auto* ent = proj.findEntity(labelId);
+    return ent == nullptr ? std::string{} : getEntityBase(*ent).userAttributes;
+}
+
+// Pipe (0,0)-(10,0) with non-permanent end junctions; returns the junction at (10,0).
+EntityId r1PipeWithEndJunction(Project& proj, INetworkLayoutEngine& engine) {
+    PipeEntity proto;
+    proto.catalogPipeId = "MAIN_P";
+    proto.permanentJunctions = false;
+    REQUIRE(engine.placePipeSegment(proj, {0.0, 0.0}, {10.0, 0.0}, proto).ok());
+    const EntityId j = r1JunctionAt(proj, 10.0, 0.0);
+    REQUIRE(j != kInvalidEntityId);
+    return j;
+}
+
+}  // namespace
+
+TEST_CASE("R1 Sprayline trailing residual shorter than snap tolerance is not a self-loop") {
+    // 0..9.2 step 3: outlets at 0, 3, 6, 9; the 0.2 m residual < 0.25 m snap tolerance.
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    SpraylineParams p;
+    p.start = {0.0, 0.0};
+    p.end = {9.2, 0.0};
+    p.outletSpacingM = 3.0;
+    p.offsetM = 0.0;
+    p.fixedSpacing = true;
+    auto r = engine->placeSprayline(proj, p);
+    REQUIRE(r.ok());
+    CHECK(r.value->outletIds.size() == 4);
+    REQUIRE(r.value->pipeIds.size() == 3);
+    double total = 0.0;
+    for (EntityId id : r.value->pipeIds) total += wp5PipeLength(proj, id);
+    CHECK_NEAR(total, 9.0, 1e-9);
+    CHECK(r1NoSelfLoops(proj));
+}
+
+TEST_CASE("R1 Sprayline leading offset shorter than snap tolerance is not a self-loop") {
+    // Offset 0.2 on 0..9.2 step 3: outlets at 0.2, 3.2, 6.2, 9.2; leading 0.2 m piece skipped.
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    SpraylineParams p;
+    p.start = {0.0, 0.0};
+    p.end = {9.2, 0.0};
+    p.outletSpacingM = 3.0;
+    p.offsetM = 0.2;
+    p.fixedSpacing = true;
+    auto r = engine->placeSprayline(proj, p);
+    REQUIRE(r.ok());
+    REQUIRE(r.value->outletIds.size() == 4);
+    REQUIRE(r.value->pipeIds.size() == 3);
+    double total = 0.0;
+    for (EntityId id : r.value->pipeIds) total += wp5PipeLength(proj, id);
+    CHECK_NEAR(total, 9.0, 1e-9);
+    const auto first = getHydraulicNodePosition(*proj.findEntity(r.value->outletIds.front()));
+    REQUIRE(first.has_value());
+    CHECK_NEAR(first->x, 0.2, 1e-9);
+    CHECK(r1NoSelfLoops(proj));
+}
+
+TEST_CASE("R1 Placing a point item on a tape feed junction re-feeds the tape and label") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    const EntityId j = r1PipeWithEndJunction(proj, *engine);
+    const EntityId tapeId = r1AddTape(proj, j, {10.0, 0.0}, {10.0, 5.0});
+    const EntityId labelId = r1AddLabel(proj, j);
+
+    OutletEntity o;
+    o.position = {10.05, 0.0};
+    auto placed = engine->placeOutlet(proj, o);  // default Connect, 0.25 m
+    REQUIRE(placed.ok());
+    const EntityId oid = placed.value->placedId;
+    CHECK(proj.findEntity(j) == nullptr);
+    CHECK(degreeOfNode(proj, oid) == 1);
+    const auto& tape = std::get<TapeEntity>(*proj.findEntity(tapeId));
+    CHECK(tape.startNodeId == oid);
+    CHECK(r1LabelAttrs(proj, labelId) ==
+          "AUTO_LABEL;TARGET=" + std::to_string(oid) + ";ORIG=0.000000,0.000000");
+}
+
+TEST_CASE("R1 Connect Outlets snap-merge into a tape feed junction re-feeds the tape") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    const EntityId j = r1PipeWithEndJunction(proj, *engine);
+    const EntityId tapeId = r1AddTape(proj, j, {10.0, 0.0}, {10.0, 5.0});
+
+    PlacementOptions placeOnly;
+    placeOnly.snapBehavior = DefaultSnapBehavior::Place;
+    OutletEntity o;
+    o.position = {10.1, 0.0};
+    auto placed = engine->placeOutlet(proj, o, placeOnly);
+    REQUIRE(placed.ok());
+    const EntityId oid = placed.value->placedId;
+
+    ConnectOutletsParams params;
+    params.snapToleranceM = 0.25;
+    auto res = engine->connectUnconnectedOutlets(proj, params);
+    REQUIRE(res.ok());
+    CHECK(res.value->snappedDirectlyCount == 1);
+    CHECK(proj.findEntity(j) == nullptr);
+    const auto& tape = std::get<TapeEntity>(*proj.findEntity(tapeId));
+    CHECK(tape.startNodeId == oid);
+    CHECK(proj.findEntity(tape.startNodeId) != nullptr);
+}
+
+TEST_CASE("R1 Deleting a point item that feeds a tape restores a junction for the tape") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+
+    // (a) Outlet on a pipe end, tape fed from the outlet.
+    {
+        const EntityId j = r1PipeWithEndJunction(proj, *engine);
+        OutletEntity o;
+        o.position = {10.0, 0.0};
+        auto placed = engine->placeOutlet(proj, o);
+        REQUIRE(placed.ok());
+        CHECK(proj.findEntity(j) == nullptr);
+        const EntityId oid = placed.value->placedId;
+        const EntityId tapeId = r1AddTape(proj, oid, {10.0, 0.0}, {10.0, 5.0});
+        REQUIRE(engine->deleteHydraulicEntity(proj, oid).ok());
+        const EntityId restored = r1JunctionAt(proj, 10.0, 0.0);
+        REQUIRE(restored != kInvalidEntityId);
+        CHECK(degreeOfNode(proj, restored) == 1);
+        CHECK(std::get<TapeEntity>(*proj.findEntity(tapeId)).startNodeId == restored);
+    }
+
+    // (b) Free-standing valve feeding a tape (no pipes): the tape still needs a node.
+    {
+        PlacementOptions placeOnly;
+        placeOnly.snapBehavior = DefaultSnapBehavior::Place;
+        ControlValveEntity cv;
+        cv.position = {30.0, 30.0};
+        auto placed = engine->placeControlValve(proj, cv, placeOnly);
+        REQUIRE(placed.ok());
+        const EntityId cvId = placed.value->placedId;
+        const EntityId tapeId = r1AddTape(proj, cvId, {30.0, 30.0}, {30.0, 40.0});
+        REQUIRE(engine->deleteHydraulicEntity(proj, cvId).ok());
+        CHECK(proj.findEntity(cvId) == nullptr);
+        const EntityId restored = r1JunctionAt(proj, 30.0, 30.0);
+        REQUIRE(restored != kInvalidEntityId);
+        CHECK(std::get<TapeEntity>(*proj.findEntity(tapeId)).startNodeId == restored);
+    }
+}
+
+TEST_CASE("R1 Deleting a pipe keeps a non-permanent end junction that feeds a tape") {
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    const EntityId j = r1PipeWithEndJunction(proj, *engine);
+    const EntityId jFree = r1JunctionAt(proj, 0.0, 0.0);
+    REQUIRE(jFree != kInvalidEntityId);
+    const EntityId tapeId = r1AddTape(proj, j, {10.0, 0.0}, {10.0, 5.0});
+    EntityId pipeId = kInvalidEntityId;
+    for (const auto& [id, ent] : proj.entities) {
+        if (std::holds_alternative<PipeEntity>(ent)) pipeId = id;
+    }
+    REQUIRE(engine->deleteHydraulicEntity(proj, pipeId).ok());
+    CHECK(proj.findEntity(jFree) == nullptr);  // unreferenced: still cleaned up
+    CHECK(proj.findEntity(j) != nullptr);      // tape feed: kept
+    CHECK(std::get<TapeEntity>(*proj.findEntity(tapeId)).startNodeId == j);
+}
+
+TEST_CASE("R1 Layout warnings separate two numbers with the display list separator") {
+    setDisplayNumberFormat(makeDisplayNumberFormat(','));
+    auto proj = Project::createNew(UnitPreset::Metric);
+    auto engine = createNetworkLayoutEngine();
+    proj.catalog.outlets.push_back(makeOutletItem("R1_O", OutletArcType::Fixed, 360.0, 20.0));
+    proj.catalog.nozzles.push_back(makeNozzleItem("R1_N", 100.0, 0.5, 3.5, 0.0, 10.5, 30.5));
+    const auto* o = &proj.catalog.outlets.back();
+    const auto* n = &proj.catalog.nozzles.back();
+    // Nozzle window [10.5; 30.5] m, pressure 40 m is outside it.
+    auto st = evaluateOutletFromPressure(*o, n, 40.0, 360.0);
+    // Demand point window [18; 22] m at 30 m.
+    auto dp = makeOutletItem("R1_D", OutletArcType::DemandPoint, 360.0, 20.0);
+    auto st2 = evaluateOutletFromPressure(dp, nullptr, 30.0, 360.0);
+    setDisplayNumberFormat(makeDisplayNumberFormat('.'));
+    REQUIRE(st.ok());
+    REQUIRE(st2.ok());
+    CHECK(st.value->warningMessage.find("[10,5; 30,5] m") != std::string::npos);
+    CHECK(st2.value->warningMessage.find("[18; 22] m") != std::string::npos);
 }

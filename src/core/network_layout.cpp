@@ -21,6 +21,7 @@
 #include "irrigation/contracts/terrain_areas.hpp"
 #include "irrigation/contracts/validation.hpp"
 #include "irrigation/contracts/number_format.hpp"
+#include "node_topology.hpp"
 
 namespace irrigation::core {
 
@@ -71,6 +72,11 @@ std::string formatDouble(double v) {
     oss.imbue(std::locale::classic());
     oss << v;
     return localizeDecimalPoint(oss.str());
+}
+
+// Separator between two user-facing numbers in one message ("[a, b]" / "[a; b]").
+std::string listSeparatorText() {
+    return std::string(1, displayNumberFormat().listSeparator) + " ";
 }
 
 struct SegmentProjection {
@@ -593,7 +599,8 @@ void checkDemandPressureWindow(const OutletCatalogItem& outletItem,
             state.pressureOutsideRecommended = true;
             state.warningMessage = "Operating pressure " + formatDouble(pressureM) +
                                    " m is outside demand point tolerance [" +
-                                   formatDouble(minP) + ", " + formatDouble(maxP) + "] m.";
+                                   formatDouble(minP) + listSeparatorText() + formatDouble(maxP) +
+                                   "] m.";
         }
     }
 }
@@ -606,7 +613,7 @@ void checkNozzlePressureWindow(const NozzleCatalogItem& nozzle,
         state.pressureOutsideRecommended = true;
         state.warningMessage = "Operating pressure " + formatDouble(pressureM) +
                                " m is outside nozzle recommended range [" +
-                               formatDouble(nozzle.minPressureM) + ", " +
+                               formatDouble(nozzle.minPressureM) + listSeparatorText() +
                                formatDouble(nozzle.maxPressureM) + "] m.";
     }
 }
@@ -974,24 +981,19 @@ public:
 
         const EntityType type = getEntityType(*ent);
         if (isPointHydraulicItemType(type)) {
-            const auto attached = incidentPipes(project, id);
             const auto pos = getHydraulicNodePosition(*ent);
-            if (!attached.empty() && pos.has_value()) {
+            const bool keepNode =
+                !incidentPipes(project, id).empty() || topology::isTapeFeedNode(project, id);
+            if (keepNode && pos.has_value()) {
+                // A plain junction takes over the item's pipes and tapes. Labels stay on
+                // the deleted item (their templates describe the item, not a junction).
                 HydraulicJunctionEntity restored;
                 restored.position = *pos;
                 restored.permanent = false;
                 const EntityId jId = project.addEntity(std::move(restored));
-                for (EntityId pipeId : attached) {
-                    if (auto* pEnt = project.findEntityMutable(pipeId)) {
-                        auto& pipe = std::get<PipeEntity>(*pEnt);
-                        if (pipe.startNodeId == id) {
-                            pipe.startNodeId = jId;
-                        }
-                        if (pipe.endNodeId == id) {
-                            pipe.endNodeId = jId;
-                        }
-                    }
-                }
+                topology::NodeReplaceOptions replaceOpts;
+                replaceOpts.remapLabelTargets = false;
+                topology::replaceNodeReferences(project, id, jId, replaceOpts);
             }
             project.entities.erase(id);
             reclassifyPipeRoles(project);
@@ -1025,7 +1027,9 @@ public:
                     continue;
                 }
                 if (const auto* j = std::get_if<HydraulicJunctionEntity>(epEnt)) {
-                    if (!j->permanent && incidentPipes(project, ep).empty()) {
+                    // Never auto-erase a junction that still feeds a tape.
+                    if (!j->permanent && incidentPipes(project, ep).empty() &&
+                        !topology::isTapeFeedNode(project, ep)) {
                         project.entities.erase(ep);
                     }
                 }
@@ -1514,14 +1518,16 @@ public:
         proto.lineWidth = params.pipeLineWidth;
 
         // Pipe path: outlets plus leading (start -> first outlet) and trailing
-        // (last outlet -> clicked end) pieces when the outlets don't reach them (§8.2).
+        // (last outlet -> clicked end) pieces when the outlets don't reach them (Section 8.2).
+        // A residual piece no longer than the snap tolerance is dropped: both of its ends
+        // would snap onto the same outlet (a self-loop pipe).
         std::vector<Point2D> pipePath;
         pipePath.reserve(points.size() + 2);
-        if (dist2D(params.start, points.front()) > kZeroLenTol) {
+        if (dist2D(params.start, points.front()) > pipeOpts.snapToleranceM) {
             pipePath.push_back(params.start);
         }
         pipePath.insert(pipePath.end(), points.begin(), points.end());
-        if (dist2D(points.back(), params.end) > kZeroLenTol) {
+        if (dist2D(points.back(), params.end) > pipeOpts.snapToleranceM) {
             pipePath.push_back(params.end);
         }
 
@@ -1700,7 +1706,7 @@ public:
                 result.warnings.push_back(
                     "Cannot correctly space selected sprinkler along area edge " +
                     std::to_string(i + 1) + " (length " + formatDouble(edgeLen) +
-                    " m; limits [" + formatDouble(sMin) + ", " + formatDouble(sMax) +
+                    " m; limits [" + formatDouble(sMin) + listSeparatorText() + formatDouble(sMax) +
                     "] m); using " + std::to_string(bestN) + " interval(s) at " +
                     formatDouble(edgeLen / static_cast<double>(bestN)) + " m.");
             }
@@ -1748,7 +1754,7 @@ public:
                 if (!pointInOrOnPolygon(pt, ring)) {
                     continue;
                 }
-                // Interior heads keep 0.5*sMin clearance from every edge (§8.1).
+                // Interior heads keep 0.5*sMin clearance from every edge (Section 8.1).
                 if (edgeDistance(pt) < minClearance - 1e-9) {
                     continue;
                 }
@@ -1908,16 +1914,7 @@ public:
                         if (attached.size() <= kMaxJunctionDegree) {
                             setHydraulicNodePosition(*project.findEntityMutable(outId),
                                                      j.position);
-                            for (EntityId pid : attached) {
-                                auto& p =
-                                    std::get<PipeEntity>(*project.findEntityMutable(pid));
-                                if (p.startNodeId == targetNode) {
-                                    p.startNodeId = outId;
-                                }
-                                if (p.endNodeId == targetNode) {
-                                    p.endNodeId = outId;
-                                }
-                            }
+                            topology::replaceNodeReferences(project, targetNode, outId);
                             project.entities.erase(targetNode);
                             snapped = true;
                         }
@@ -2263,15 +2260,8 @@ private:
                     std::get<HydraulicJunctionEntity>(*project.findEntity(jId)).position;
                 setHydraulicNodePosition(entity, jPos);
                 const EntityId newId = project.addEntity(std::move(entity));
-                for (EntityId pipeId : attached) {
-                    auto& pipe = std::get<PipeEntity>(*project.findEntityMutable(pipeId));
-                    if (pipe.startNodeId == jId) {
-                        pipe.startNodeId = newId;
-                    }
-                    if (pipe.endNodeId == jId) {
-                        pipe.endNodeId = newId;
-                    }
-                }
+                // The item takes over the junction: pipes, tapes fed there and labels.
+                topology::replaceNodeReferences(project, jId, newId);
                 project.entities.erase(jId);
                 result.placedId = newId;
                 result.replacedJunctionIds.push_back(jId);

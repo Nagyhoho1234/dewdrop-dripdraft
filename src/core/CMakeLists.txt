@@ -14,6 +14,7 @@ add_library(irrigation_core STATIC
     geometry_cad.cpp
     cad_editing.cpp
     network_layout.cpp
+    node_topology.cpp
     terrain_areas.cpp
     hydraulics_models.cpp
     hydraulic_engine.cpp

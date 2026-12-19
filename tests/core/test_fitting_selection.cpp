@@ -518,3 +518,48 @@ TEST_CASE("FittingSelection never strips a non-permanent junction that feeds a t
     REQUIRE(tapeAfter != nullptr);
     CHECK(proj.findEntity(tapeAfter->startNodeId) != nullptr);
 }
+
+TEST_CASE("R1 FittingSelection strip remaps labels of the merged pipe and drops the junction's") {
+    Project proj = makeBaseProject();
+    const EntityId j1 = addJunction(proj, 0.0, 0.0, true);
+    const EntityId jMid = addJunction(proj, 5.0, 0.0, false);
+    const EntityId j2 = addJunction(proj, 10.0, 0.0, true);
+    const EntityId pA = addPipe(proj, j1, jMid, "PIPE-PVC-Z-20");
+    const EntityId pB = addPipe(proj, jMid, j2, "PIPE-PVC-Z-20");
+
+    auto addLabel = [&](const std::string& targets) {
+        GeometricPrimitiveEntity lbl;
+        lbl.kind = GeometricPrimitiveKind::Text;
+        lbl.styleName = "AUTO_LABEL";
+        lbl.points = {{0.0, 1.0}};
+        lbl.text = "x";
+        lbl.base.userAttributes = "AUTO_LABEL;TARGET=" + targets + ";ORIG=0.0,1.0";
+        return proj.addEntity(std::move(lbl));
+    };
+    const EntityId lblA = addLabel(std::to_string(pA));
+    const EntityId lblB = addLabel(std::to_string(pB));
+    const EntityId lblJ = addLabel(std::to_string(jMid));
+    const EntityId lblJ1 = addLabel(std::to_string(jMid) + "," + std::to_string(j1));
+
+    auto engine = createFittingSelectionEngine();
+    auto res = engine->selectFittings(proj);
+    REQUIRE(res.ok());
+    REQUIRE(res.value->collinearJunctionsStripped == 1);
+    CHECK(proj.findEntity(jMid) == nullptr);
+
+    // Exactly one of pA / pB survives as the merged pipe j1 - j2.
+    const EntityId survivor = proj.findEntity(pA) != nullptr ? pA : pB;
+    REQUIRE(proj.findEntity(survivor) != nullptr);
+    CHECK((proj.findEntity(pA) == nullptr) != (proj.findEntity(pB) == nullptr));
+    const std::string expected =
+        "AUTO_LABEL;TARGET=" + std::to_string(survivor) + ";ORIG=0.0,1.0";
+    REQUIRE(proj.findEntity(lblA) != nullptr);
+    REQUIRE(proj.findEntity(lblB) != nullptr);
+    CHECK_EQ(getEntityBase(*proj.findEntity(lblA)).userAttributes, expected);
+    CHECK_EQ(getEntityBase(*proj.findEntity(lblB)).userAttributes, expected);
+    // A label whose only target was the stripped junction is removed; a mixed label keeps the rest.
+    CHECK(proj.findEntity(lblJ) == nullptr);
+    REQUIRE(proj.findEntity(lblJ1) != nullptr);
+    CHECK_EQ(getEntityBase(*proj.findEntity(lblJ1)).userAttributes,
+             "AUTO_LABEL;TARGET=" + std::to_string(j1) + ";ORIG=0.0,1.0");
+}

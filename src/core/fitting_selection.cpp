@@ -1041,12 +1041,14 @@ int stripCollinearJunctions(Project& project) {
                     mutA->hydraulicResult->length3dM = std::sqrt(dx * dx + dy * dy + dz * dz);
                 }
             }
+            // Copy first: jId is a binding into the map node erased below.
+            const EntityId strippedId = jId;
             project.entities.erase(pBId);
-            project.entities.erase(jId);
+            project.entities.erase(strippedId);
             // Labels follow the merge: pipeB's become pipeA's; the junction's are dropped
             // (a label left without targets is removed).
             topology::remapLabelTarget(project, pBId, pAId);
-            topology::remapLabelTarget(project, jId, std::nullopt);
+            topology::remapLabelTarget(project, strippedId, std::nullopt);
             ++stripped;
             progress = true;
             break;

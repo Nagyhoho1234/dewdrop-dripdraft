@@ -341,7 +341,13 @@ void detectAssemblyCyclesAndOutletRules(
                     }
                     // Each outlet member contributes quantity (ceil/int count or >= 1)
                     if (member.quantity > 1.0 + 1e-9) {
-                        outletCount += static_cast<int>(std::ceil(member.quantity));
+                        // Bounded cast: ceil() of a huge/non-finite quantity is UB for int.
+                        constexpr double kMaxCount = 1.0e6;
+                        const double q = std::ceil(member.quantity);
+                        const int add = (std::isfinite(q) && q < kMaxCount)
+                                            ? static_cast<int>(q)
+                                            : static_cast<int>(kMaxCount);
+                        outletCount = std::min(outletCount + add, 1000000000);
                     } else {
                         outletCount += 1;
                     }
@@ -441,11 +447,12 @@ double polygonAbsArea(const std::vector<Point2D>& verts) {
     if (n < 3) {
         return 0.0;
     }
+    // Shoelace relative to ring[0]: at survey coordinates (~1e6, 5e6) the absolute form
+    // cancels ~1e12-sized terms and a collinear ring no longer sums to ~0.
+    const Point2D& o = ring[0];
     double sum = 0.0;
-    for (std::size_t i = 0; i < n; ++i) {
-        const Point2D& a = ring[i];
-        const Point2D& b = ring[(i + 1) % n];
-        sum += a.x * b.y - b.x * a.y;
+    for (std::size_t i = 1; i + 1 < n; ++i) {
+        sum += cross2d(o, ring[i], ring[i + 1]);
     }
     return 0.5 * std::abs(sum);
 }
@@ -822,7 +829,8 @@ public:
                                   "]: actual diameter and roughness C must be > 0.");
             }
             if (!std::isfinite(item.minPressureM) || !std::isfinite(item.maxPressureM) ||
-                item.minPressureM > item.maxPressureM) {
+                (item.maxPressureM > 0.0 && item.minPressureM > item.maxPressureM)) {
+                // maxPressureM <= 0 means "no upper limit" (engine treats it as +infinity).
                 addDiagnostic(diags, DiagnosticSeverity::Error, ErrorCode::ValidationFailed,
                               "REQ-VAL-008",
                               "tapes[" + item.base.id +
@@ -853,7 +861,8 @@ public:
         for (const auto& item : catalog.nozzles) {
             registerItem(CatalogGroup::Nozzles, item.base);
             if (!std::isfinite(item.minPressureM) || !std::isfinite(item.maxPressureM) ||
-                item.minPressureM > item.maxPressureM) {
+                (item.maxPressureM > 0.0 && item.minPressureM > item.maxPressureM)) {
+                // maxPressureM <= 0 means "no upper limit" (engine treats it as +infinity).
                 addDiagnostic(diags, DiagnosticSeverity::Error, ErrorCode::ValidationFailed,
                               "REQ-VAL-008",
                               "nozzles[" + item.base.id +

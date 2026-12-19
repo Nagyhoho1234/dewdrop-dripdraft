@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -23,6 +24,7 @@
 #include <sqlite3.h>
 
 #include "irrigation/contracts/validation.hpp"
+#include "utf8_text.hpp"
 
 namespace irrigation::core {
 
@@ -32,19 +34,16 @@ using json = nlohmann::json;
 
 // ---------- Filesystem / timestamp helpers ----------
 
-std::string pathToUtf8(const std::filesystem::path& path) {
-    const std::u8string u8 = path.u8string();
-    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
-}
+using utf8::pathToUtf8;
 
 std::filesystem::path makeUniqueTempPath(const std::filesystem::path& target) {
     static std::atomic<std::uint64_t> counter{0};
     const auto seq = counter.fetch_add(1, std::memory_order_relaxed);
     const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
     const std::string name =
-        "." + target.filename().string() + ".tmp." + std::to_string(now) + "." +
+        "." + pathToUtf8(target.filename()) + ".tmp." + std::to_string(now) + "." +
         std::to_string(seq);
-    return target.parent_path() / name;
+    return target.parent_path() / utf8::pathFromUtf8(name);
 }
 
 std::string utcNowIso8601() {
@@ -188,7 +187,62 @@ std::string colText(sqlite3_stmt* stmt, int col) {
         return {};
     }
     const int len = sqlite3_column_bytes(stmt, col);
-    return std::string(reinterpret_cast<const char*>(raw), static_cast<std::size_t>(len));
+    // Catalog text ends up in JSON / the UI: never let invalid UTF-8 escape the reader.
+    return utf8::sanitizeUtf8(
+        std::string_view(reinterpret_cast<const char*>(raw), static_cast<std::size_t>(len)));
+}
+
+// Maximum nesting depth accepted in JSON payloads read from SQLite (stack-overflow guard).
+constexpr int kMaxJsonDepth = 64;
+
+// True when the JSON text nests arrays/objects deeper than maxDepth (string-aware scan).
+bool jsonTooDeep(std::string_view text, int maxDepth = kMaxJsonDepth) {
+    int depth = 0;
+    bool inString = false;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (inString) {
+            if (c == '\\') {
+                ++i;
+            } else if (c == '"') {
+                inString = false;
+            }
+        } else if (c == '"') {
+            inString = true;
+        } else if (c == '[' || c == '{') {
+            if (++depth > maxDepth) {
+                return true;
+            }
+        } else if (c == ']' || c == '}') {
+            --depth;
+        }
+    }
+    return false;
+}
+
+// Text column holding JSON: same as colText, but rejects pathologically deep nesting.
+std::string colJsonText(sqlite3_stmt* stmt, int col) {
+    std::string text = colText(stmt, col);
+    if (jsonTooDeep(text)) {
+        throw std::runtime_error("JSON payload nesting exceeds " +
+                                 std::to_string(kMaxJsonDepth) + " levels");
+    }
+    return text;
+}
+
+// Steps a SELECT: true on SQLITE_ROW, false on SQLITE_DONE, throws on any other result
+// (truncated / corrupt database must not load as a partial catalog).
+bool stepRow(sqlite3_stmt* stmt, sqlite3* db) {
+    const int rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) {
+        return true;
+    }
+    if (rc == SQLITE_DONE) {
+        return false;
+    }
+    const char* msg = sqlite3_errmsg(db);
+    throw std::runtime_error(std::string("SQLite read failed (rc=") + std::to_string(rc) +
+                             "): " + (msg != nullptr ? msg : "unknown error"));
 }
 
 std::optional<std::string> colOptText(sqlite3_stmt* stmt, int col) {
@@ -949,6 +1003,33 @@ Status runMigrationsIfNeeded(sqlite3* /*db*/, std::uint32_t fromVersion) {
     return Status::success();
 }
 
+// Payload keys this version does not know are kept in item.unknown (merged with the
+// separate item_unknown_json column) so that a load/save cycle does not drop them.
+template <typename ItemT>
+void capturePayloadUnknown(const json& payload, ItemT& item) {
+    if (!payload.is_object()) {
+        return;
+    }
+    const json known = payloadOf(item);
+    json extra = json::object();
+    if (!item.unknown.extraJson.empty()) {
+        json existing = json::parse(item.unknown.extraJson, nullptr, false);
+        if (existing.is_object()) {
+            extra = std::move(existing);
+        }
+    }
+    bool changed = false;
+    for (auto it = payload.begin(); it != payload.end(); ++it) {
+        if (!known.contains(it.key()) && !extra.contains(it.key())) {
+            extra[it.key()] = it.value();
+            changed = true;
+        }
+    }
+    if (changed) {
+        item.unknown.extraJson = extra.dump();
+    }
+}
+
 // ---------- Repository implementation ----------
 
 class SqliteCatalogRepository final : public ICatalogRepository {
@@ -960,7 +1041,7 @@ public:
         if (std::filesystem::exists(filePath, ec) && isFileReadOnly(filePath)) {
             return Status::failure(
                 ErrorCode::ReadOnlyFile,
-                "Cannot save catalog: target file is read-only: " + filePath.string());
+                "Cannot save catalog: target file is read-only: " + pathToUtf8(filePath));
         }
 
         if (options.validateBeforeSave) {
@@ -979,7 +1060,7 @@ public:
             if (ec) {
                 return Status::failure(
                     ErrorCode::IoError,
-                    "Failed to create directory '" + parent.string() + "': " + ec.message());
+                    "Failed to create directory '" + pathToUtf8(parent) + "': " + ec.message());
             }
         }
 
@@ -997,7 +1078,7 @@ public:
             std::filesystem::remove(tmpPath, rmEc);
             return Status::failure(
                 ErrorCode::IoError,
-                "Failed to replace catalog file '" + filePath.string() + "': " + ec.message());
+                "Failed to replace catalog file '" + pathToUtf8(filePath) + "': " + ec.message());
         }
         return Status::success();
     }
@@ -1009,13 +1090,13 @@ public:
         if (!std::filesystem::exists(filePath, ec)) {
             return Result<CatalogSnapshot>::failure(
                 ErrorCode::FileNotFound,
-                "Catalog file not found: " + filePath.string());
+                "Catalog file not found: " + pathToUtf8(filePath));
         }
 
         if (isFileReadOnly(filePath) && !options.allowReadOnlyOpen) {
             return Result<CatalogSnapshot>::failure(
                 ErrorCode::ReadOnlyFile,
-                "Catalog file is read-only: " + filePath.string());
+                "Catalog file is read-only: " + pathToUtf8(filePath));
         }
 
         SqliteDb db;
@@ -1065,9 +1146,10 @@ public:
                         ErrorCode::ParseError,
                         "Failed to read catalog_meta: " + db.lastError());
                 }
-                while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+                while (stepRow(stmt.get(), db.get())) {
                     const std::string key = colText(stmt.get(), 0);
-                    const std::string value = colText(stmt.get(), 1);
+                    const std::string value = (key == "unknown_json") ? colJsonText(stmt.get(), 1)
+                                                                       : colText(stmt.get(), 1);
                     if (key == "working_catalog_path") {
                         catalog.workingCatalogPath = value;
                     } else if (key == "working_catalog_timestamp_iso") {
@@ -1091,7 +1173,7 @@ public:
                         ErrorCode::ParseError,
                         "Failed to read assembly_members: " + db.lastError());
                 }
-                while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+                while (stepRow(stmt.get(), db.get())) {
                     const std::string parentId = colText(stmt.get(), 0);
                     AssemblyMember am;
                     const std::string grpStr = colText(stmt.get(), 1);
@@ -1102,7 +1184,7 @@ public:
                         unitStr.has_value() && !unitStr->empty()) {
                         am.pipeLengthUnit = parseLengthUnit(*unitStr);
                     }
-                    am.unknown.extraJson = colText(stmt.get(), 5);
+                    am.unknown.extraJson = colJsonText(stmt.get(), 5);
                     membersByParent[parentId].push_back(std::move(am));
                 }
             }
@@ -1121,7 +1203,7 @@ public:
                         ErrorCode::ParseError,
                         "Failed to read catalog_items: " + db.lastError());
                 }
-                while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+                while (stepRow(stmt.get(), db.get())) {
                     CatalogItemBase base;
                     base.id = colText(stmt.get(), 0);
                     const std::string groupName = colText(stmt.get(), 1);
@@ -1134,11 +1216,11 @@ public:
                     base.retailPrice = sqlite3_column_double(stmt.get(), 8);
                     base.sortOrder = sqlite3_column_int(stmt.get(), 9);
                     base.isAssembly = sqlite3_column_int(stmt.get(), 10) != 0;
-                    base.visual = parseVisual(colText(stmt.get(), 11));
-                    const std::string payloadRaw = colText(stmt.get(), 12);
-                    base.unknown.extraJson = colText(stmt.get(), 13);
+                    const std::string visualRaw = colJsonText(stmt.get(), 11);
+                    const std::string payloadRaw = colJsonText(stmt.get(), 12);
+                    base.unknown.extraJson = colJsonText(stmt.get(), 13);
                     UnknownData itemUnknown;
-                    itemUnknown.extraJson = colText(stmt.get(), 14);
+                    itemUnknown.extraJson = colJsonText(stmt.get(), 14);
 
                     if (auto mit = membersByParent.find(base.id);
                         mit != membersByParent.end()) {
@@ -1149,14 +1231,42 @@ public:
                                                             : json::parse(payloadRaw);
                     const auto groupOpt = parseGroup(groupName);
                     if (!groupOpt.has_value()) {
+                        // Unknown group (written by a newer version): keep the complete row
+                        // so that a save round-trips it without loss.
                         json rawUnknown = {
                             {"group_name", groupName},
                             {"id", base.id},
+                            {"description", base.description},
+                            {"warehouse_code", base.warehouseCode},
+                            {"supplier_code", base.supplierCode},
+                            {"label", base.label},
+                            {"usage_code", base.usageCode},
+                            {"wholesale_cost", base.wholesaleCost},
+                            {"retail_price", base.retailPrice},
+                            {"sort_order", base.sortOrder},
+                            {"is_assembly", base.isAssembly},
+                            {"visual", visualRaw.empty() ? json::object()
+                                                         : json::parse(visualRaw)},
                             {"type_payload", payload},
+                            {"base_unknown_json", base.unknown.extraJson},
+                            {"item_unknown_json", itemUnknown.extraJson},
                         };
+                        json members = json::array();
+                        for (const auto& am : base.assemblyMembers) {
+                            json m = {{"group", groupToString(am.group)},
+                                      {"item_id", am.itemId},
+                                      {"quantity", am.quantity},
+                                      {"unknown_json", am.unknown.extraJson}};
+                            if (am.pipeLengthUnit.has_value()) {
+                                m["pipe_length_unit"] = lengthUnitToString(*am.pipeLengthUnit);
+                            }
+                            members.push_back(std::move(m));
+                        }
+                        rawUnknown["assembly_members"] = std::move(members);
                         catalog.unknownItemsJson.push_back(rawUnknown.dump());
                         continue;
                     }
+                    base.visual = parseVisual(visualRaw);
 
                     auto assignItem = [&](auto& vec) {
                         using ItemT = typename std::decay_t<decltype(vec)>::value_type;
@@ -1164,6 +1274,7 @@ public:
                         item.base = std::move(base);
                         readPayload(payload, item);
                         item.unknown = std::move(itemUnknown);
+                        capturePayloadUnknown(payload, item);
                         vec.push_back(std::move(item));
                     };
 
@@ -1215,17 +1326,21 @@ public:
                         ErrorCode::ParseError,
                         "Failed to read pipe_fitting_matches: " + db.lastError());
                 }
-                while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+                while (stepRow(stmt.get(), db.get())) {
                     PipeFittingMatchEntry entry;
                     entry.pipeType = colText(stmt.get(), 0);
-                    entry.gender = parseGender(colText(stmt.get(), 1));
+                    {
+                        // Missing/empty gender defaults to "none" (ARCHITECTURE.md 4.4, as persistence).
+                        const std::string g = colText(stmt.get(), 1);
+                        entry.gender = g.empty() ? ConnectionGender::None : parseGender(g);
+                    }
                     entry.connectionType = colText(stmt.get(), 2);
                     entry.fittingType = colText(stmt.get(), 3);
                     entry.maxAngleDeg = sqlite3_column_double(stmt.get(), 4);
                     entry.extraAllowancePct = sqlite3_column_double(stmt.get(), 5);
                     entry.roundingM = sqlite3_column_double(stmt.get(), 6);
                     entry.rollLengthM = sqlite3_column_double(stmt.get(), 7);
-                    entry.unknown.extraJson = colText(stmt.get(), 8);
+                    entry.unknown.extraJson = colJsonText(stmt.get(), 8);
                     catalog.pipeFittingMatches.push_back(std::move(entry));
                 }
             }
@@ -1243,7 +1358,7 @@ public:
                         ErrorCode::ParseError,
                         "Failed to read supplier_multipliers: " + db.lastError());
                 }
-                while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+                while (stepRow(stmt.get(), db.get())) {
                     SupplierMultiplierEntry entry;
                     entry.supplierCode = colText(stmt.get(), 0);
                     entry.description = colText(stmt.get(), 1);
@@ -1255,7 +1370,7 @@ public:
                     entry.multiplierCEnabled = sqlite3_column_int(stmt.get(), 7) != 0;
                     entry.multiplierD = sqlite3_column_double(stmt.get(), 8);
                     entry.multiplierDEnabled = sqlite3_column_int(stmt.get(), 9) != 0;
-                    entry.unknown.extraJson = colText(stmt.get(), 10);
+                    entry.unknown.extraJson = colJsonText(stmt.get(), 10);
                     catalog.supplierMultipliers.push_back(std::move(entry));
                 }
             }
@@ -1270,8 +1385,8 @@ public:
                         ErrorCode::ParseError,
                         "Failed to read unknown_items: " + db.lastError());
                 }
-                while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
-                    catalog.unknownItemsJson.push_back(colText(stmt.get(), 0));
+                while (stepRow(stmt.get(), db.get())) {
+                    catalog.unknownItemsJson.push_back(colJsonText(stmt.get(), 0));
                 }
             }
 
@@ -1302,7 +1417,7 @@ public:
         if (!std::filesystem::exists(filePath, ec)) {
             return Result<std::uint32_t>::failure(
                 ErrorCode::FileNotFound,
-                "Catalog file not found: " + filePath.string());
+                "Catalog file not found: " + pathToUtf8(filePath));
         }
 
         SqliteDb db;
@@ -1446,7 +1561,9 @@ private:
                     sqlite3_bind_int(itemStmt.get(), 10, item.base.sortOrder);
                     sqlite3_bind_int(itemStmt.get(), 11, item.base.isAssembly ? 1 : 0);
                     bindText(itemStmt.get(), 12, visualToJson(item.base.visual).dump());
-                    bindText(itemStmt.get(), 13, payloadOf(item).dump());
+                    json payloadJson = payloadOf(item);
+                    mergeUnknownInto(payloadJson, item.unknown);
+                    bindText(itemStmt.get(), 13, payloadJson.dump());
                     bindText(itemStmt.get(), 14, item.base.unknown.extraJson);
                     bindText(itemStmt.get(), 15, item.unknown.extraJson);
 

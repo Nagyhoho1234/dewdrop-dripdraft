@@ -788,3 +788,69 @@ TEST_CASE("Validator 4c enforces consistent Submain Min Pressure across regulate
         CHECK(countReqDom050(proj) == 0);
     }
 }
+
+TEST_CASE("WP7: zero-area irrigation polygon is detected at survey coordinates") {
+    auto validator = createProjectValidator();
+    // Collinear vertices P0, P0 + d, P0 + 2d with 2^-10 granularity coordinates around
+    // (650000, 5250000): the absolute shoelace sum cancels 3e12-sized terms and leaves ~1e-4.
+    const double x0 = 650000.0 + 3.0 / 1024.0;
+    const double y0 = 5250000.0 + 1.0 / 1024.0;
+    const double dx = 10.0 + 5.0 / 1024.0;
+    const double dy = 20.0 + 7.0 / 1024.0;
+    Project p = Project::createNew();
+    IrrigationAreaEntity area;
+    area.name = "Sliver";
+    area.vertices = {{x0, y0}, {x0 + dx, y0 + dy}, {x0 + 2.0 * dx, y0 + 2.0 * dy}};
+    p.addEntity(area);
+    CHECK(hasRule(validator->validateProject(p), "REQ-VAL-007", DiagnosticSeverity::Error));
+
+    // A genuine 10 x 10 m square at the same location stays valid.
+    Project q = Project::createNew();
+    IrrigationAreaEntity sq;
+    sq.name = "Square";
+    sq.vertices = {{x0, y0}, {x0 + 10.0, y0}, {x0 + 10.0, y0 + 10.0}, {x0, y0 + 10.0}};
+    q.addEntity(sq);
+    CHECK(validator->validateProject(q).isValid());
+}
+
+TEST_CASE("WP7: outlet assembly member quantity of 1e300 does not overflow the outlet count") {
+    auto validator = createProjectValidator();
+    CatalogSnapshot cat;
+    OutletCatalogItem oPlain;
+    oPlain.base = makeBase("oPlain", "Plain Outlet");
+    OutletCatalogItem oAsm;
+    oAsm.base = makeBase("oAsm", "Huge Outlet Asm");
+    oAsm.base.isAssembly = true;
+    oAsm.base.assemblyMembers.push_back({CatalogGroup::Outlets, "oPlain", 1.0e300, std::nullopt, {}});
+    cat.outlets.push_back(oPlain);
+    cat.outlets.push_back(oAsm);
+    const auto r = validator->validateCatalog(cat);
+    bool found = false;
+    for (const auto& d : r.diagnostics) {
+        if (d.ruleId == "REQ-DOM-013" && d.severity == DiagnosticSeverity::Error) found = true;
+    }
+    CHECK(found);  // far more than one outlet member
+}
+
+TEST_CASE("WP7: nozzle/tape maxPressureM <= 0 means no upper limit (no min>max error)") {
+    auto validator = createProjectValidator();
+    auto errorsFor = [&](double minP, double maxP) {
+        CatalogSnapshot cat;
+        NozzleCatalogItem nz;
+        nz.base = makeBase("nz1", "Nozzle");
+        nz.minPressureM = minP;
+        nz.maxPressureM = maxP;
+        nz.arcDeg = 180.0;
+        cat.nozzles.push_back(nz);
+        int n = 0;
+        for (const auto& d : validator->validateCatalog(cat).diagnostics) {
+            if (d.ruleId == "REQ-VAL-008" && d.severity == DiagnosticSeverity::Error &&
+                d.message.find("min_pressure_m must be <= max_pressure_m") != std::string::npos) ++n;
+        }
+        return n;
+    };
+    CHECK_EQ(errorsFor(5.0, 0.0), 0);   // unset max = unlimited
+    CHECK_EQ(errorsFor(0.0, 0.0), 0);
+    CHECK_EQ(errorsFor(30.0, 20.0), 1); // real inversion still rejected
+    CHECK_EQ(errorsFor(5.0, 20.0), 0);
+}

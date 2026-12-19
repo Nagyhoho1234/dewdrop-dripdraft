@@ -6,10 +6,13 @@
 #include <utility>
 #include <vector>
 
+#include <iterator>
+
 #include "irrigation/contracts/catalog_store.hpp"
 #include "irrigation/contracts/persistence.hpp"
 #include "irrigation/contracts/validation.hpp"
 #include "test_harness.hpp"
+#include "../../src/core/utf8_text.hpp"
 
 using namespace irrigation::core;
 
@@ -900,4 +903,216 @@ TEST_CASE("Reference test catalog smooth/PVC Hazen-Williams C matches Appendix C
     CHECK_NEAR(findC("PIPE-PVC-M-32"), 141.2, 1e-9);
     CHECK_NEAR(findC("PIPE-PVC-M-65"), 146.0, 1e-9);
     CHECK_NEAR(findC("PIPE-PVC-M-80"), 147.2, 1e-9);
+}
+
+// ---------------- WP7 review fixes ----------------
+
+namespace {
+
+CatalogLoadOptions makeNoValidate() {
+    CatalogLoadOptions o;
+    o.validateOnLoad = false;
+    return o;
+}
+const CatalogLoadOptions kNoValidate = makeNoValidate();
+
+std::string slurpFile(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+void spitFile(const std::filesystem::path& p, const std::string& data) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out.write(data.data(), static_cast<std::streamsize>(data.size()));
+}
+
+// Replaces the first occurrence of `from` by `to` (same length) in the file; false if absent.
+bool patchFile(const std::filesystem::path& p, const std::string& from, const std::string& to,
+               bool lastOccurrence = false) {
+    std::string data = slurpFile(p);
+    const auto pos = lastOccurrence ? data.rfind(from) : data.find(from);
+    if (pos == std::string::npos || from.size() != to.size()) {
+        return false;
+    }
+    data.replace(pos, from.size(), to);
+    spitFile(p, data);
+    return true;
+}
+
+CatalogSnapshot makeBigPipeCatalog(int count) {
+    CatalogSnapshot c;
+    for (int i = 0; i < count; ++i) {
+        PipeCatalogItem pipe;
+        pipe.base.id = "P" + std::to_string(1000 + i);  // fixed width: load orders by id
+        pipe.base.description = "Pipe number " + std::to_string(i) + " with a longish text";
+        pipe.base.warehouseCode = "WH" + std::to_string(i);
+        pipe.base.usageCode = "M";
+        pipe.pipeType = "PVC";
+        pipe.nominalDiameterMm = 25.0;
+        pipe.actualDiameterMm = 27.0;
+        pipe.roughnessC = 140.0;
+        pipe.allowablePressureM = 120.0;
+        c.pipes.push_back(pipe);
+    }
+    return c;
+}
+
+}  // namespace
+
+TEST_CASE("WP7: truncated catalog never loads as a (partial) success") {
+    const auto dir = makeTempDir("sqlite_trunc");
+    auto repo = createCatalogRepository();
+    const CatalogSnapshot original = makeBigPipeCatalog(400);
+    const auto full = dir / "full.irrcat";
+    REQUIRE(repo->saveToFile(original, full, {}).ok());
+    const std::string bytes = slurpFile(full);
+    REQUIRE(bytes.size() > 8192);
+    auto intact = repo->loadFromFile(full, kNoValidate);
+    REQUIRE(intact.ok());
+    CHECK(*intact.value == original);
+
+    bool anyParseError = false;
+    for (const double frac : {0.2, 0.35, 0.5, 0.65, 0.8, 0.95}) {
+        const auto cut = dir / "cut.irrcat";
+        // Cut mid-page (not on a page boundary) and on a page boundary.
+        for (const std::size_t extra : {std::size_t{0}, std::size_t{37}}) {
+            const std::size_t n =
+                (static_cast<std::size_t>(static_cast<double>(bytes.size()) * frac) / 4096) *
+                    4096 + extra;
+            spitFile(cut, bytes.substr(0, n));
+            auto r = repo->loadFromFile(cut, kNoValidate);
+            if (r.ok()) {
+                // A successful load must be the complete catalog, never a partial one.
+                CHECK(*r.value == original);
+            } else {
+                anyParseError = anyParseError || r.error == ErrorCode::ParseError;
+            }
+        }
+    }
+    CHECK(anyParseError);
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP7: catalog save/load works for Unicode (non-ANSI) paths") {
+    const auto dir = makeTempDir("sqlite_unicode");
+    const auto sub = dir / irrigation::core::utf8::pathFromUtf8("\xC5\x91\xC5\xB1 \xD0\x9A\xD0\xB0\xD1\x82\xD0\xB0\xD0\xBB\xD0\xBE\xD0\xB3");
+    auto repo = createCatalogRepository();
+    const CatalogSnapshot original = makeBigPipeCatalog(3);
+    const auto file = sub / irrigation::core::utf8::pathFromUtf8("\xE5\x9B\xB3\xC5\x91.irrcat");
+    REQUIRE(repo->saveToFile(original, file, {}).ok());  // creates `sub`
+    auto loaded = repo->loadFromFile(file, kNoValidate);
+    REQUIRE(loaded.ok());
+    CHECK(*loaded.value == original);
+    CHECK(repo->schemaVersionOfFile(file).ok());
+    // Error messages for missing Unicode-named files must not throw either.
+    auto missing = repo->loadFromFile(sub / irrigation::core::utf8::pathFromUtf8("\xC5\x91.irrcat"), kNoValidate);
+    CHECK(missing.error == ErrorCode::FileNotFound);
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP7: invalid UTF-8 in catalog text columns is sanitized on load") {
+    const auto dir = makeTempDir("sqlite_badutf8");
+    auto repo = createCatalogRepository();
+    CatalogSnapshot c = makeBigPipeCatalog(1);
+    c.pipes[0].base.description = "AAAAZZZZBBBB";
+    const auto f = dir / "c.irrcat";
+    REQUIRE(repo->saveToFile(c, f, {}).ok());
+    REQUIRE(patchFile(f, "ZZZZ", "\xC5\xFF\xC5\x01"));
+    auto r = repo->loadFromFile(f, kNoValidate);
+    REQUIRE(r.ok());
+    const std::string& d = r.value->pipes[0].base.description;
+    CHECK(irrigation::core::utf8::isValidUtf8(d));
+    CHECK(d.rfind("AAAA", 0) == 0);
+    CHECK(d.find("BBBB") != std::string::npos);
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP7: copy/paste description truncation is code-point aware") {
+    auto mgr = createCatalogManager();
+    auto cat = mgr->createReferenceTestCatalog();
+    std::string desc;
+    for (int i = 0; i < 40; ++i) desc += "\xC5\x91";  // 40 x U+0151 (80 bytes)
+    cat.outlets.front().base.description = desc;
+    const std::string id = cat.outlets.front().base.id;
+    auto r = mgr->copyPasteComponent(cat, CatalogGroup::Outlets, id);
+    REQUIRE(r.ok());
+    const std::string& copy = cat.outlets.back().base.description;
+    CHECK(irrigation::core::utf8::isValidUtf8(copy));
+    CHECK(irrigation::core::utf8::codePointCount(copy) == 40);
+    CHECK(copy.substr(copy.size() - 1) == "~");
+    CHECK(copy.substr(0, 78) == desc.substr(0, 78));  // 39 whole code points kept
+}
+
+TEST_CASE("WP7: catalog JSON payloads nested deeper than the cap are rejected, not recursed") {
+    const auto dir = makeTempDir("sqlite_deep");
+    auto repo = createCatalogRepository();
+    CatalogSnapshot c = makeBigPipeCatalog(1);
+    std::string deep(20000, '[');
+    deep += std::string(20000, ']');
+    // Valid for save: a JSON object whose value is a 20000-deep array.
+    c.pipes[0].base.unknown.extraJson = "{\"deep\":" + deep + "}";
+    const auto f = dir / "c.irrcat";
+    // Saving must not crash (extra JSON is only merged when it parses within limits).
+    (void)repo->saveToFile(c, f, {});
+    auto r = repo->loadFromFile(f, kNoValidate);
+    CHECK(!r.ok());
+    if (!r.ok()) CHECK(r.error == ErrorCode::ParseError);
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP7: unknown payload keys and unknown group items survive load/save") {
+    const auto dir = makeTempDir("sqlite_unknown");
+    auto repo = createCatalogRepository();
+    CatalogSnapshot c = makeBigPipeCatalog(2);
+    c.pipes[0].base.description = "Keep me";
+    c.pipes[1].base.id = "FUTURE1";
+    c.pipes[1].base.description = "Future item";
+    c.pipes[1].base.label = "FutureLabel";
+    c.pipes[1].base.wholesaleCost = 12.5;
+    const auto f = dir / "c.irrcat";
+    REQUIRE(repo->saveToFile(c, f, {}).ok());
+    // Simulate a newer writer: unknown payload key (renamed known key) and unknown group.
+    // First/last occurrences land in different rows (the two pipes).
+    REQUIRE(patchFile(f, "roughness_c", "roughnezs_c"));
+    REQUIRE(patchFile(f, "pipes", "pipez", /*lastOccurrence=*/true));
+    auto r1 = repo->loadFromFile(f, kNoValidate);
+    REQUIRE(r1.ok());
+    // Exactly one pipe became an unknown-group item and keeps all of its columns.
+    REQUIRE(r1.value->unknownItemsJson.size() == 1);
+    REQUIRE(r1.value->pipes.size() == 1);
+    {
+        const std::string& raw = r1.value->unknownItemsJson[0];
+        CHECK(raw.find("\"group_name\":\"pipez\"") != std::string::npos);
+        for (const char* key : {"\"description\"", "\"label\"", "\"wholesale_cost\"",
+                                "\"warehouse_code\"", "\"type_payload\"", "\"sort_order\""}) {
+            CHECK(raw.find(key) != std::string::npos);
+        }
+    }
+    // The remaining known pipe retains the unknown payload key through a save cycle.
+    CHECK(r1.value->pipes[0].unknown.extraJson.find("roughnezs_c") != std::string::npos);
+    const auto f2 = dir / "c2.irrcat";
+    REQUIRE(repo->saveToFile(*r1.value, f2, {}).ok());
+    CHECK(slurpFile(f2).find("roughnezs_c") != std::string::npos);
+    auto r2 = repo->loadFromFile(f2, kNoValidate);
+    REQUIRE(r2.ok());
+    CHECK(*r2.value == *r1.value);
+    cleanupDir(dir);
+}
+
+TEST_CASE("WP7: pipe-fitting match gender defaults to none") {
+    PipeFittingMatchEntry e;
+    CHECK(e.gender == ConnectionGender::None);
+    const auto dir = makeTempDir("gender_default");
+    auto repo = createCatalogRepository();
+    CatalogSnapshot c;
+    c.pipeFittingMatches.push_back(e);
+    const auto f = dir / "g.irrcat";
+    REQUIRE(repo->saveToFile(c, f, {}).ok());
+    CatalogLoadOptions o;
+    o.validateOnLoad = false;
+    auto r = repo->loadFromFile(f, o);
+    REQUIRE(r.ok());
+    REQUIRE(r.value->pipeFittingMatches.size() == 1);
+    CHECK(r.value->pipeFittingMatches[0].gender == ConnectionGender::None);
+    cleanupDir(dir);
 }

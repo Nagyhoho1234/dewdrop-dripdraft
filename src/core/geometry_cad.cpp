@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -101,11 +102,17 @@ constexpr double kAngleTolDeg = 1e-6;
         (s[2] == 'x' || s[2] == 'X')) {
         return false;
     }
-    std::string buf(s);
-    char* endPtr = nullptr;
-    errno = 0;
-    const double val = std::strtod(buf.c_str(), &endPtr);
-    if (endPtr != buf.c_str() + buf.size() || errno == ERANGE || !std::isfinite(val)) {
+    // Locale-independent parse (strtod honours LC_NUMERIC). from_chars rejects a leading '+'.
+    std::string_view body = s;
+    if (body.front() == '+') {
+        body.remove_prefix(1);
+        if (body.empty() || body.front() == '-' || body.front() == '+') {
+            return false;
+        }
+    }
+    double val = 0.0;
+    const auto res = std::from_chars(body.data(), body.data() + body.size(), val);
+    if (res.ec != std::errc{} || res.ptr != body.data() + body.size() || !std::isfinite(val)) {
         return false;
     }
     out = val;
@@ -117,18 +124,23 @@ constexpr double kAngleTolDeg = 1e-6;
                                        const Point2D& p3,
                                        Point2D& center,
                                        double& radius) noexcept {
-    const double d = 2.0 * (p1.x * (p2.y - p3.y) +
-                            p2.x * (p3.y - p1.y) +
-                            p3.x * (p1.y - p2.y));
+    // Work relative to p1: at survey coordinates (~6.5e5, 5.25e6) the absolute-coordinate
+    // formula squares ~1e13 values and loses ~1e-3 m of precision.
+    const double ax = p2.x - p1.x;
+    const double ay = p2.y - p1.y;
+    const double bx = p3.x - p1.x;
+    const double by = p3.y - p1.y;
+    const double d = 2.0 * (ax * by - ay * bx);
     if (std::abs(d) < 1e-12) {
         return false;
     }
-    const double p1sq = p1.x * p1.x + p1.y * p1.y;
-    const double p2sq = p2.x * p2.x + p2.y * p2.y;
-    const double p3sq = p3.x * p3.x + p3.y * p3.y;
-    center.x = (p1sq * (p2.y - p3.y) + p2sq * (p3.y - p1.y) + p3sq * (p1.y - p2.y)) / d;
-    center.y = (p1sq * (p3.x - p2.x) + p2sq * (p1.x - p3.x) + p3sq * (p2.x - p1.x)) / d;
-    radius = dist(center, p1);
+    const double asq = ax * ax + ay * ay;
+    const double bsq = bx * bx + by * by;
+    const double ux = (by * asq - ay * bsq) / d;
+    const double uy = (ax * bsq - bx * asq) / d;
+    center.x = p1.x + ux;
+    center.y = p1.y + uy;
+    radius = std::hypot(ux, uy);
     return std::isfinite(center.x) && std::isfinite(center.y) && std::isfinite(radius) && radius > 0.0;
 }
 

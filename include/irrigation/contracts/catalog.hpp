@@ -337,7 +337,7 @@ struct MiscellaneousCatalogItem {
 
 struct PipeFittingMatchEntry {
     std::string pipeType;  // <= 4 chars
-    ConnectionGender gender = ConnectionGender::Male;
+    ConnectionGender gender = ConnectionGender::None;
     std::string connectionType;  // 1-char joint code
     std::string fittingType;     // <= 4 chars
     double maxAngleDeg = 0.0;

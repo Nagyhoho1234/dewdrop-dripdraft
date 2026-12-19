@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <locale>
 #include <sstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -977,4 +978,63 @@ TEST_CASE("PressureLimitMarkerSettings defaults and showMinPressure/showMaxPress
     const auto onlyMin = gen->buildZonePressureMarkers(proj, design, {}, settings);
     REQUIRE(onlyMin.size() == 1);
     CHECK(!onlyMin.front().isMaxPressure);
+}
+TEST_CASE("WP7: pipe table never prints \"-0.00\" or \"nan\"") {
+    auto [proj, design] = buildAt01(UnitPreset::Metric);
+    bool patched = false;
+    for (auto& pr : design.pipeResults) {
+        if (pr.role == PipeNetworkRole::Zone) {
+            pr.hydraulic.elevationChangeM = -0.001;  // rounds to 0.00 -> must not show "-0.00"
+            pr.hydraulic.velocityMs = std::numeric_limits<double>::quiet_NaN();
+            pr.hydraulic.headlossM = -0.0001;  // rounds to 0.000 at 3 decimals
+            patched = true;
+        }
+    }
+    REQUIRE(patched);
+    auto gen = createHydraulicReportGenerator();
+    const auto rep = gen->generateReport(HydraulicReportKind::ZoneDesignFull, proj, design);
+    REQUIRE(!rep.sections.empty());
+    REQUIRE(!rep.sections[0].rows.empty());
+    const auto& cells = rep.sections[0].rows[0].cells;
+    REQUIRE(cells.size() >= 7);
+    CHECK_EQ(cells[4], std::string("-"));      // NaN velocity
+    CHECK_EQ(cells[5], std::string("0.000"));  // -0.0001 -> no negative zero
+    CHECK_EQ(cells[6], std::string("0.00"));   // -0.001 -> no negative zero
+}
+
+TEST_CASE("WP7: report export works for Unicode (non-ANSI) file and folder names") {
+    auto gen = createHydraulicReportGenerator();
+    const auto [proj, design] = buildAt01(UnitPreset::Metric);
+    const auto rep = gen->generateReport(HydraulicReportKind::DesignSummary, proj, design);
+    const auto tmpDir = makeTempTestDir("export_unicode");
+    const std::u8string dirName = u8"jelent\u00E9s-\u0151\u0171-\u56FE";
+    const std::u8string fileName = u8"\u00F6sszegz\u00E9s-\u0151.csv";
+    const auto target = tmpDir / std::filesystem::path(dirName) / std::filesystem::path(fileName);
+    const Status st = gen->exportReportToFile(rep, ReportExportFormat::Csv, target);
+    CHECK(st.ok());
+    CHECK_EQ(readFileBytes(target), gen->formatReport(rep, ReportExportFormat::Csv));
+}
+
+TEST_CASE("WP7: an unset (non-finite) max allowable pressure prints an em dash, never inf") {
+    auto gen = createHydraulicReportGenerator();
+    auto [proj, design] = buildAt01(UnitPreset::Metric);
+    for (auto& z : design.zones) {
+        z.mixedLimits = false;
+        z.maxAllowableOutletPressureM = std::numeric_limits<double>::infinity();
+    }
+    bool checked = false;
+    for (auto kind : {HydraulicReportKind::DesignSummary, HydraulicReportKind::SystemDuty,
+                      HydraulicReportKind::ZoneFlow}) {
+        const auto rep = gen->generateReport(kind, proj, design);
+        for (const auto& sec : rep.sections) {
+            for (std::size_t c = 0; c < sec.columns.size(); ++c) {
+                if (sec.columns[c].key != "max_allow_pressure") continue;
+                for (const auto& row : sec.rows) {
+                    CHECK_EQ(row.cells[c], std::string("\xE2\x80\x94"));
+                    checked = true;
+                }
+            }
+        }
+    }
+    CHECK(checked);
 }

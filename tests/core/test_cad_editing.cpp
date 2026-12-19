@@ -458,3 +458,134 @@ TEST_CASE("explodeEntity supports Dimension and Symbol primitives") {
     CHECK(proj.findEntity(symId) == nullptr);
     CHECK_EQ(symExpl.value->size(), std::size_t{4});  // 4 box edges
 }
+
+// ---------------- WP7 review fixes ----------------
+
+TEST_CASE("WP7: copies of tapes attached to a node are rejected (REQ-CMD-011); free tapes copy") {
+    Project p = Project::createNew();
+    auto editor = createGeometryEditor();
+    HydraulicJunctionEntity j; j.position = {0.0, 0.0};
+    const EntityId jId = p.addEntity(j);
+    TapeEntity attached; attached.startNodeId = jId; attached.vertices = {{0.0, 0.0}, {10.0, 0.0}};
+    const EntityId tAttached = p.addEntity(attached);
+    TapeEntity freeTape; freeTape.vertices = {{0.0, 5.0}, {10.0, 5.0}};
+    const EntityId tFree = p.addEntity(freeTape);
+    const std::size_t before = p.entities.size();
+
+    CHECK(!editor->copyLinear(p, {tAttached}, {0.0, 3.0}, 1).ok());
+    CHECK(!editor->copyRadial(p, {tAttached}, {0.0, 0.0}, 90.0, 2).ok());
+    CHECK(!editor->copyArray(p, {tAttached}, 2, 2, 1.0, 1.0).ok());
+    CHECK(!editor->copyMirror(p, {tAttached}, {0.0, 0.0}, {1.0, 0.0}, true).ok());
+    CHECK(!editor->copyMirror(p, {tAttached}, {0.0, 0.0}, {1.0, 0.0}, false).ok());
+    CHECK_EQ(p.entities.size(), before);
+    CHECK_NEAR(std::get<TapeEntity>(*p.findEntity(tAttached)).vertices[0].y, 0.0, 1e-12);
+
+    auto ok = editor->copyLinear(p, {tFree}, {0.0, 3.0}, 1);
+    REQUIRE(ok.ok());
+    const auto& copy = std::get<TapeEntity>(*p.findEntity((*ok.value)[0]));
+    CHECK_EQ(copy.startNodeId, kInvalidEntityId);
+    CHECK_NEAR(copy.vertices[0].y, 8.0, 1e-12);
+}
+
+TEST_CASE("WP7: moving a node drags the first vertex of tapes starting there; moving a tape drags its node") {
+    Project p = Project::createNew();
+    auto editor = createGeometryEditor();
+    HydraulicJunctionEntity j; j.position = {0.0, 0.0};
+    const EntityId jId = p.addEntity(j);
+    TapeEntity t; t.startNodeId = jId; t.vertices = {{0.0, 0.0}, {10.0, 0.0}, {10.0, 4.0}};
+    const EntityId tId = p.addEntity(t);
+
+    // Move only the junction by (1, 2): tape inlet follows, the rest of the tape stays.
+    REQUIRE(editor->moveEntities(p, {jId}, {1.0, 2.0}).ok());
+    const auto* jn = std::get_if<HydraulicJunctionEntity>(p.findEntity(jId));
+    REQUIRE(jn != nullptr);
+    CHECK_NEAR(jn->position.x, 1.0, 1e-12);
+    CHECK_NEAR(jn->position.y, 2.0, 1e-12);
+    const auto& t1 = std::get<TapeEntity>(*p.findEntity(tId));
+    CHECK_NEAR(t1.vertices[0].x, 1.0, 1e-12);
+    CHECK_NEAR(t1.vertices[0].y, 2.0, 1e-12);
+    CHECK_NEAR(t1.vertices[1].x, 10.0, 1e-12);
+    CHECK_NEAR(t1.vertices[2].y, 4.0, 1e-12);
+
+    // Move the whole tape by (5, 0): all vertices move, and so does its feed node (no detachment).
+    REQUIRE(editor->moveEntities(p, {tId}, {5.0, 0.0}).ok());
+    const auto& t2 = std::get<TapeEntity>(*p.findEntity(tId));
+    CHECK_NEAR(t2.vertices[0].x, 6.0, 1e-12);
+    CHECK_NEAR(t2.vertices[1].x, 15.0, 1e-12);
+    CHECK_NEAR(t2.vertices[2].x, 15.0, 1e-12);
+    CHECK_NEAR(std::get<HydraulicJunctionEntity>(*p.findEntity(jId)).position.x, 6.0, 1e-12);
+    CHECK_NEAR(t2.vertices[0].y, 2.0, 1e-12);
+    CHECK_NEAR(std::get<HydraulicJunctionEntity>(*p.findEntity(jId)).position.y, 2.0, 1e-12);
+}
+
+TEST_CASE("WP7: raster mirror places the mirrored rectangle on the far side of the axis") {
+    Project p = Project::createNew();
+    auto editor = createGeometryEditor();
+    RasterImageEntity r;
+    r.origin = {1.0, 1.0};
+    r.widthM = 4.0;
+    r.heightM = 2.0;
+    const EntityId id = p.addEntity(r);
+    // Mirror about the X axis (y = 0): rect [1,5] x [1,3] -> [1,5] x [-3,-1].
+    auto res = editor->copyMirror(p, {id}, {0.0, 0.0}, {1.0, 0.0}, true);
+    REQUIRE(res.ok());
+    const auto& m = std::get<RasterImageEntity>(*p.findEntity((*res.value)[0]));
+    CHECK_NEAR(m.origin.x, 1.0, 1e-9);
+    CHECK_NEAR(m.origin.y, -3.0, 1e-9);   // lower-left corner of the mirrored rectangle
+    CHECK_NEAR(m.rotationDeg, 0.0, 1e-9);
+    CHECK(m.flipVertical);
+
+    // Rotated 90 deg: rect spans x in [-2,0], y in [0,4]; mirrored about the X axis it must
+    // span y in [-4,0]. New frame: rotation 270, local x -> (0,-1), local y -> (1,0).
+    RasterImageEntity r2;
+    r2.origin = {0.0, 0.0};
+    r2.widthM = 4.0;
+    r2.heightM = 2.0;
+    r2.rotationDeg = 90.0;
+    const EntityId id2 = p.addEntity(r2);
+    auto res2 = editor->copyMirror(p, {id2}, {0.0, 0.0}, {1.0, 0.0}, true);
+    REQUIRE(res2.ok());
+    const auto& m2 = std::get<RasterImageEntity>(*p.findEntity((*res2.value)[0]));
+    CHECK_NEAR(m2.origin.x, -2.0, 1e-9);
+    CHECK_NEAR(m2.origin.y, 0.0, 1e-9);
+    CHECK_NEAR(m2.rotationDeg, 270.0, 1e-9);
+    CHECK(m2.flipVertical);
+}
+
+TEST_CASE("WP7: crossing and lasso selection do not pick a circle that merely encloses the box") {
+    Project p = Project::createNew();
+    auto sel = createSelectionEngine();
+    const EntityId big = p.addEntity(makeCircleCenterRadius({0.0, 0.0}, 100.0));
+    const EntityId small = p.addEntity(makeCircleCenterRadius({0.0, 0.0}, 1.0));
+    BoundingBox2D box{{-5.0, -5.0}, {5.0, 5.0}, true};
+    const auto cross = sel->selectCrossing(p, box);
+    CHECK(!containsId(cross, big));   // box strictly inside the big circle, no crossing
+    CHECK(containsId(cross, small));  // small circle lies inside the box
+    const auto lasso = sel->selectLasso(p, {{-5.0, -5.0}, {5.0, -5.0}, {5.0, 5.0}, {-5.0, 5.0}});
+    CHECK(!containsId(lasso, big));
+    CHECK(containsId(lasso, small));
+    // A box that really crosses the big circle still selects it.
+    BoundingBox2D edge{{95.0, -5.0}, {105.0, 5.0}, true};
+    CHECK(containsId(sel->selectCrossing(p, edge), big));
+    CHECK(containsId(sel->selectLasso(p, {{95.0, -5.0}, {105.0, -5.0}, {105.0, 5.0}, {95.0, 5.0}}), big));
+}
+
+TEST_CASE("WP7: resizeEntity with a negative scale reflects arc and ellipse angles") {
+    Project p = Project::createNew();
+    auto editor = createGeometryEditor();
+    // Quarter arc, centre (0,0), R=1, from 0 deg through +90 deg.
+    const EntityId arcId = p.addEntity(makeArcCenterStartEnd({0.0, 0.0}, {1.0, 0.0}, {0.0, 1.0}));
+    REQUIRE(editor->resizeEntity(p, arcId, -1.0, 1.0, {0.0, 0.0}).ok());
+    const auto& a = std::get<GeometricPrimitiveEntity>(*p.findEntity(arcId));
+    // Reflected about the Y axis: now from 180 deg sweeping -90 deg (to 90 deg).
+    CHECK_NEAR(a.startAngleDeg, 180.0, 1e-9);
+    CHECK_NEAR(a.includedAngleDeg, -90.0, 1e-9);
+    CHECK_NEAR(a.radiusA, 1.0, 1e-12);
+
+    const EntityId elId = p.addEntity(makeEllipse({0.0, 0.0}, 4.0, 2.0, 30.0));
+    REQUIRE(editor->resizeEntity(p, elId, 1.0, -1.0, {0.0, 0.0}).ok());
+    CHECK_NEAR(std::get<GeometricPrimitiveEntity>(*p.findEntity(elId)).rotationDeg, 330.0, 1e-9);
+    const EntityId el2 = p.addEntity(makeEllipse({0.0, 0.0}, 4.0, 2.0, 30.0));
+    REQUIRE(editor->resizeEntity(p, el2, -1.0, 1.0, {0.0, 0.0}).ok());
+    CHECK_NEAR(std::get<GeometricPrimitiveEntity>(*p.findEntity(el2)).rotationDeg, 150.0, 1e-9);
+}

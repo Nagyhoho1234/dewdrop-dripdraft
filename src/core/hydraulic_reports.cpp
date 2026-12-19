@@ -25,6 +25,7 @@
 #include "irrigation/contracts/hydraulics_models.hpp"
 #include "irrigation/contracts/terrain_areas.hpp"
 #include "irrigation/contracts/units.hpp"
+#include "utf8_text.hpp"
 
 namespace irrigation::core {
 
@@ -782,10 +783,11 @@ private:
     static std::atomic<std::uint64_t> counter{0};
     const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto seq = counter.fetch_add(1, std::memory_order_relaxed);
-    std::string tempName = targetPath.filename().string() + "." +
+    std::string tempName = utf8::pathToUtf8(targetPath.filename()) + "." +
                            std::to_string(now) + "." + std::to_string(seq) + ".tmp";
     const auto parent = targetPath.parent_path();
-    return parent.empty() ? std::filesystem::path(tempName) : (parent / tempName);
+    const auto tempPath = utf8::pathFromUtf8(tempName);
+    return parent.empty() ? tempPath : (parent / tempPath);
 }
 
 // ---------- Zone area aggregation for ZoneFlow report ----------
@@ -896,12 +898,12 @@ public:
         if (std::filesystem::exists(filePath, ec) && !ec) {
             if (std::filesystem::is_directory(filePath, ec) && !ec) {
                 return Status::failure(ErrorCode::InvalidArgument,
-                                       "Export target path is a directory: " + filePath.string());
+                                       "Export target path is a directory: " + utf8::pathToUtf8(filePath));
             }
             if (isFileReadOnly(filePath)) {
                 return Status::failure(
                     ErrorCode::ReadOnlyFile,
-                    "Cannot export report: target file is read-only: " + filePath.string());
+                    "Cannot export report: target file is read-only: " + utf8::pathToUtf8(filePath));
             }
         }
 
@@ -911,7 +913,7 @@ public:
             if (ec) {
                 return Status::failure(
                     ErrorCode::IoError,
-                    "Failed to create directory '" + parent.string() + "': " + ec.message());
+                    "Failed to create directory '" + utf8::pathToUtf8(parent) + "': " + ec.message());
             }
         }
 
@@ -922,7 +924,7 @@ public:
             if (!ofs.is_open()) {
                 return Status::failure(
                     ErrorCode::IoError,
-                    "Failed to open temporary file for writing: " + tmpPath.string());
+                    "Failed to open temporary file for writing: " + utf8::pathToUtf8(tmpPath));
             }
             ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
             ofs.flush();
@@ -932,7 +934,7 @@ public:
                 std::filesystem::remove(tmpPath, rmEc);
                 return Status::failure(
                     ErrorCode::IoError,
-                    "Failed to write data to temporary file: " + tmpPath.string());
+                    "Failed to write data to temporary file: " + utf8::pathToUtf8(tmpPath));
             }
             ofs.close();
         }
@@ -944,7 +946,7 @@ public:
             std::filesystem::remove(tmpPath, rmEc);
             return Status::failure(
                 ErrorCode::IoError,
-                "Failed to replace target file '" + filePath.string() + "': " + ec.message());
+                "Failed to replace target file '" + utf8::pathToUtf8(filePath) + "': " + ec.message());
         }
 
         return Status::success();
@@ -1071,12 +1073,8 @@ private:
         const std::string velSym = (u.velocity == VelocityUnit::FeetPerSecond) ? "ft/s" : "m/s";
         const std::string pSym = pressureUnitSymbol(u.pressure);
 
-        auto fmtVal = [](double val, int dec) {
-            std::ostringstream oss;
-            oss.imbue(std::locale::classic());
-            oss << std::fixed << std::setprecision(dec) << val;
-            return oss.str();
-        };
+        // formatFixed: no "-0.00" for tiny negatives, "-" instead of "nan"/"inf".
+        auto fmtVal = [](double val, int dec) { return formatFixed(val, dec); };
 
         ReportElevationResolver elevResolver(project);
         auto nodeElev = [&](EntityId nid) -> double {
@@ -1313,7 +1311,9 @@ private:
                 row.cells.push_back(mixedText);
             } else {
                 row.cells.push_back(formatPressureFromM(zone.minAllowableOutletPressureM, units));
-                row.cells.push_back(formatPressureFromM(zone.maxAllowableOutletPressureM, units));
+                row.cells.push_back(std::isfinite(zone.maxAllowableOutletPressureM)
+                                        ? formatPressureFromM(zone.maxAllowableOutletPressureM, units)
+                                        : std::string("\xE2\x80\x94"));  // unset/no limit: em dash
                 row.cells.push_back(formatFixed(zone.allowableVariationPct, 2));
                 row.cells.push_back(formatFixed(zone.actualVariationPct, 2));
             }

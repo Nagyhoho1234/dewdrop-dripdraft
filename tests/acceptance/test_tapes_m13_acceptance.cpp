@@ -368,6 +368,10 @@ TEST_CASE("M13 Acceptance: True 3D sloped tape elevations, US units, legacy mode
     REQUIRE(editor->moveVertex(cadProj, tapeId, 1, {9.0, 25.0}).ok());
     CHECK_NEAR(std::get<TapeEntity>(*cadProj.findEntity(tapeId)).vertices[1].y, 25.0, 1e-6);
     REQUIRE(editor->rotateEntities(cadProj, {tapeId}, {9.0, 2.0}, 90.0).ok());
+    // REQ-CMD-011: a tape attached to a node cannot be copied (the copy would stay fed by the
+    // original node). WP7: detached tapes still copy.
+    CHECK(!editor->copyLinear(cadProj, {tapeId}, {5.0, 0.0}, 1).ok());
+    std::get<TapeEntity>(*cadProj.findEntityMutable(tapeId)).startNodeId = kInvalidEntityId;
     const auto copied = editor->copyLinear(cadProj, {tapeId}, {5.0, 0.0}, 1);
     REQUIRE(copied.ok());
     REQUIRE(copied.value->size() == 1);

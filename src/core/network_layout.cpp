@@ -21,6 +21,7 @@
 #include "irrigation/contracts/terrain_areas.hpp"
 #include "irrigation/contracts/validation.hpp"
 #include "irrigation/contracts/number_format.hpp"
+#include "elevation_resolver.hpp"
 #include "node_topology.hpp"
 
 namespace irrigation::core {
@@ -270,13 +271,6 @@ bool setElectricalNodePosition(EntityVariant& entity, const Point2D& pos) {
             }
         },
         entity);
-}
-
-std::optional<double> getNodeElevation(const EntityVariant& entity) {
-    if (const auto* j = std::get_if<HydraulicJunctionEntity>(&entity)) {
-        return j->elevationM;
-    }
-    return std::nullopt;
 }
 
 const OtherHydraulicCatalogItem* findOtherHydraulic(const CatalogSnapshot& catalog,
@@ -1268,6 +1262,10 @@ public:
             return summary;
         }
 
+        // D-R2-1: node elevations come from the shared resolver (user-set junction,
+        // else terrain sample, else 0); a non-user junction cache is never shown.
+        const NodeElevationResolver elevations(project);
+
         if (validIds.size() == 1) {
             const EntityId singleId = validIds.front();
             const auto* ent = project.findEntity(singleId);
@@ -1276,7 +1274,9 @@ public:
             if (isHydraulicNodeType(summary.type)) {
                 summary.connectionCount =
                     static_cast<int>(incidentPipes(project, singleId).size());
-                summary.elevationM = getNodeElevation(*ent);
+                const ResolvedNodeElevation& z = elevations.resolveDetailed(singleId);
+                summary.elevationM = z.elevationM;
+                summary.elevationUserSet = z.userSet;
             } else if (isElectricalNodeType(summary.type)) {
                 summary.connectionCount =
                     static_cast<int>(incidentWires(project, singleId).size());
@@ -1297,10 +1297,8 @@ public:
                     const auto pB = getHydraulicNodePosition(*eEnt);
                     if (pA.has_value() && pB.has_value()) {
                         len2d = dist2D(*pA, *pB);
-                        const auto zA = getNodeElevation(*sEnt);
-                        const auto zB = getNodeElevation(*eEnt);
-                        const double dz =
-                            (zA.has_value() && zB.has_value()) ? (*zB - *zA) : 0.0;
+                        const double dz = elevations.resolve(pipe->endNodeId) -
+                                          elevations.resolve(pipe->startNodeId);
                         len3d = std::hypot(len2d, dz);
                     }
                 }

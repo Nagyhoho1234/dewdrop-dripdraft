@@ -256,7 +256,11 @@ std::optional<Point2D> getEntityPosition2D(const EntityVariant& entity) {
         entity);
 }
 
-std::optional<double> getNodeElevationM(const Project& project, EntityId nodeId) {
+// `elevations` is built once per labeling pass / template evaluation, not per
+// lookup (its constructor scans the project).
+std::optional<double> getNodeElevationM(const Project& project,
+                                        const NodeElevationResolver& elevations,
+                                        EntityId nodeId) {
     const EntityVariant* ent = project.findEntity(nodeId);
     if (!ent) {
         return std::nullopt;
@@ -268,7 +272,7 @@ std::optional<double> getNodeElevationM(const Project& project, EntityId nodeId)
         return contour->heightM;
     }
     // D-R2-1: hydraulic nodes use the shared resolver (user-set / terrain / flat).
-    return NodeElevationResolver(project).resolve(nodeId);
+    return elevations.resolve(nodeId);
 }
 
 struct PipeGeometryInfo {
@@ -282,7 +286,9 @@ struct PipeGeometryInfo {
     double rawDirAngleDeg = 0.0;  // [0, 360)
 };
 
-PipeGeometryInfo computePipeGeometry(const Project& project, const PipeEntity& pipe) {
+PipeGeometryInfo computePipeGeometry(const Project& project,
+                                     const NodeElevationResolver& elevations,
+                                     const PipeEntity& pipe) {
     PipeGeometryInfo info;
     const EntityVariant* sEnt = project.findEntity(pipe.startNodeId);
     const EntityVariant* eEnt = project.findEntity(pipe.endNodeId);
@@ -302,8 +308,8 @@ PipeGeometryInfo computePipeGeometry(const Project& project, const PipeEntity& p
     const double dy = ep->y - sp->y;
     info.length2dM = std::hypot(dx, dy);
 
-    const double z1 = getNodeElevationM(project, pipe.startNodeId).value_or(0.0);
-    const double z2 = getNodeElevationM(project, pipe.endNodeId).value_or(0.0);
+    const double z1 = getNodeElevationM(project, elevations, pipe.startNodeId).value_or(0.0);
+    const double z2 = getNodeElevationM(project, elevations, pipe.endNodeId).value_or(0.0);
     const double dz = z2 - z1;
     info.length3dM = std::sqrt(dx * dx + dy * dy + dz * dz);
 
@@ -514,6 +520,7 @@ std::string outletArcTypeName(OutletArcType type) {
 }
 
 EntityLabelData buildEntityLabelData(const Project& project,
+                                     const NodeElevationResolver& elevations,
                                      EntityId entityId,
                                      const HydraulicDesignReport* designReport) {
     EntityLabelData data;
@@ -534,12 +541,12 @@ EntityLabelData buildEntityLabelData(const Project& project,
     }
 
     if (const auto* pipe = std::get_if<PipeEntity>(ent)) {
-        const auto geom = computePipeGeometry(project, *pipe);
+        const auto geom = computePipeGeometry(project, elevations, *pipe);
         data.length2dM = geom.length2dM;
         data.length3dM = geom.length3dM;
 
-        const double z1 = getNodeElevationM(project, pipe->startNodeId).value_or(0.0);
-        const double z2 = getNodeElevationM(project, pipe->endNodeId).value_or(0.0);
+        const double z1 = getNodeElevationM(project, elevations, pipe->startNodeId).value_or(0.0);
+        const double z2 = getNodeElevationM(project, elevations, pipe->endNodeId).value_or(0.0);
         data.elevM = 0.5 * (z1 + z2);
         data.hyElvChgM = z2 - z1;
         data.hyElvPChgM = z2 - z1;
@@ -729,7 +736,7 @@ EntityLabelData buildEntityLabelData(const Project& project,
             data.hyPabsM = *misc->targetDownstreamPressureM;
         }
     } else if (std::holds_alternative<HydraulicJunctionEntity>(*ent)) {
-        data.elevM = NodeElevationResolver(project).resolve(entityId);  // D-R2-1
+        data.elevM = elevations.resolve(entityId);  // D-R2-1
         data.name = "J" + std::to_string(entityId);
     } else if (const auto* area = std::get_if<IrrigationAreaEntity>(ent)) {
         data.name = area->name;
@@ -1408,6 +1415,16 @@ std::string formatDiameterPair(double d1, double d2) {
     return formatDouble(larger, std::nullopt) + "x" + formatDouble(smaller, std::nullopt);
 }
 
+std::string evaluateEntityTemplate(const std::string& templateText,
+                                   const Project& project,
+                                   const NodeElevationResolver& elevations,
+                                   EntityId entityId,
+                                   const HydraulicDesignReport* designReport) {
+    const EntityLabelData data =
+        buildEntityLabelData(project, elevations, entityId, designReport);
+    return evaluateTemplateWithData(templateText, data, project.units);
+}
+
 // ---------- Concrete Labeling Engine ----------
 
 class LabelingEngine final : public ILabelingEngine {
@@ -1418,6 +1435,9 @@ public:
         const HydraulicDesignReport* designReport) const override {
         LabelGenerationResult result;
         const std::string defaultLayer = builtInLayerName(BuiltInLayerId::Annotations);
+        // One elevation resolver for the whole pass (D-R2-1); adding labels does not
+        // change any node elevation.
+        const NodeElevationResolver elevations(project);
 
         // Snapshot target entities first so adding labels does not mutate iteration order.
         std::vector<EntityId> pipeIds;
@@ -1443,7 +1463,7 @@ public:
                 if (!pipe) {
                     continue;
                 }
-                const auto geom = computePipeGeometry(project, *pipe);
+                const auto geom = computePipeGeometry(project, elevations, *pipe);
                 pipeGeoms.emplace(pid, geom);
                 if (pipe->startNodeId != kInvalidEntityId) {
                     nodeToPipes[pipe->startNodeId].push_back(pid);
@@ -1575,7 +1595,7 @@ public:
                 double angleDeg = 0.0;
 
                 for (EntityId pid : group) {
-                    groupData.push_back(buildEntityLabelData(project, pid, designReport));
+                    groupData.push_back(buildEntityLabelData(project, elevations, pid, designReport));
                     const auto& g = pipeGeoms[pid];
                     if (g.valid) {
                         sumX += g.midpoint.x;
@@ -1630,7 +1650,7 @@ public:
             }
             const Point2D anchor = getEntityPosition2D(*ent).value_or(Point2D{});
             const std::string text =
-                evaluateEntityLabelTemplate(rule->templateText, project, id, designReport);
+                evaluateEntityTemplate(rule->templateText, project, elevations, id, designReport);
 
             GeometricPrimitiveEntity lbl;
             lbl.kind = GeometricPrimitiveKind::Text;
@@ -1659,6 +1679,9 @@ public:
         const HydraulicDesignReport* designReport) const override {
         LabelGenerationResult result;
         const std::string defaultLayer = builtInLayerName(BuiltInLayerId::Annotations);
+        // One elevation resolver for the whole pass (D-R2-1); adding labels does not
+        // change any node elevation.
+        const NodeElevationResolver elevations(project);
 
         std::vector<EntityId> labelIds;
         for (const auto& [id, ent] : project.entities) {
@@ -1718,8 +1741,8 @@ public:
                     if (!pipe) {
                         continue;
                     }
-                    items.push_back(buildEntityLabelData(project, tid, designReport));
-                    const auto geom = computePipeGeometry(project, *pipe);
+                    items.push_back(buildEntityLabelData(project, elevations, tid, designReport));
+                    const auto geom = computePipeGeometry(project, elevations, *pipe);
                     if (geom.valid) {
                         sx += geom.midpoint.x;
                         sy += geom.midpoint.y;
@@ -1738,8 +1761,8 @@ public:
                 newText = evaluateTemplateWithData(rule->templateText, combined, project.units);
             } else {
                 freshAnchor = getEntityPosition2D(*firstTarget).value_or(Point2D{});
-                newText = evaluateEntityLabelTemplate(
-                    rule->templateText, project, liveTargets.front(), designReport);
+                newText = evaluateEntityTemplate(rule->templateText, project, elevations,
+                                                 liveTargets.front(), designReport);
             }
 
             const Point2D currentPos = lbl->points.empty() ? meta.origin : lbl->points.front();
@@ -2019,8 +2042,8 @@ std::string evaluateEntityLabelTemplate(
     const Project& project,
     EntityId entityId,
     const HydraulicDesignReport* designReport) {
-    const EntityLabelData data = buildEntityLabelData(project, entityId, designReport);
-    return evaluateTemplateWithData(templateText, data, project.units);
+    const NodeElevationResolver elevations(project);
+    return evaluateEntityTemplate(templateText, project, elevations, entityId, designReport);
 }
 
 std::unique_ptr<ILabelingEngine> createLabelingEngine() {

@@ -71,7 +71,10 @@ struct ObjectInfoSummary {
     std::size_t selectedCount = 0;
     double cumulativeLength2dM = 0.0;
     double cumulativeLength3dM = 0.0;
+    // Single hydraulic node: its resolved elevation (D-R2-1 shared resolver: user-set,
+    // else terrain sample, else 0) and whether it is a hand-entered junction value.
     std::optional<double> elevationM;
+    bool elevationUserSet = false;
     double cumulativeAreaM2 = 0.0;
     double cumulativeNominalFlowLs = 0.0;
     PipeNetworkRole pipeRole = PipeNetworkRole::Unclassified;

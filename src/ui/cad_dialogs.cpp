@@ -31,6 +31,7 @@
 #include <QVBoxLayout>
 
 #include "irrigation/contracts/geometry_cad.hpp"
+#include "irrigation/contracts/network_layout.hpp"
 
 namespace irrigation::ui {
 
@@ -727,7 +728,10 @@ EntityPropertiesDialog::EntityPropertiesDialog(
         flagCheck1_->setToolTip(tr("Unchecked: the elevation is taken from the terrain "
                                    "(or 0 without terrain) on every design run."));
         flagCheck1_->setChecked(userElevation);
-        doubleSpin1_ = makeSpin(-1e5, 1e5, toDistDisp(hj->elevationM.value_or(0.0)), 3, dSym, QStringLiteral("entityHjElevationSpin"), box);
+        // Automatic: show the resolved value (terrain or 0), never the run cache.
+        const auto hjInfo = irrigation::core::createNetworkLayoutEngine()->computeObjectInfo(
+            *projPtr, {entityId_});
+        doubleSpin1_ = makeSpin(-1e5, 1e5, toDistDisp(hjInfo.elevationM.value_or(0.0)), 3, dSym, QStringLiteral("entityHjElevationSpin"), box);
         doubleSpin1_->setEnabled(userElevation);
         connect(flagCheck1_, &QCheckBox::toggled, doubleSpin1_, &QWidget::setEnabled);
         flagCheck2_ = new QCheckBox(tr("Permanent junction"), box);

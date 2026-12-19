@@ -25,6 +25,7 @@
 
 #include "irrigation/contracts/layers.hpp"
 #include "irrigation/contracts/network_layout.hpp"
+#include "elevation_resolver.hpp"
 #include "utf8_text.hpp"
 
 #if defined(_MSC_VER)
@@ -1427,6 +1428,8 @@ std::string dxfName(const std::string& v) {
 
 std::string buildDxfBytes(const Project& project, const VectorExportOptions& options) {
     const auto visibleSet = buildVisibleLayerSet(project);
+    // D-R2-1: junction Z from the shared resolver (user-set / terrain / 0), one per export.
+    const NodeElevationResolver elevations(project);
     auto conv = [&](double m) -> double {
         return convertLength(m, LengthUnit::Meter, options.targetUnit);
     };
@@ -1593,7 +1596,7 @@ std::string buildDxfBytes(const Project& project, const VectorExportOptions& opt
                 } else if constexpr (std::is_same_v<T, PumpEntity>) {
                     emitPoint(layer, e.position, 0.0, 6);
                 } else if constexpr (std::is_same_v<T, HydraulicJunctionEntity>) {
-                    emitPoint(layer, e.position, e.elevationM.value_or(0.0), 7);
+                    emitPoint(layer, e.position, elevations.resolve(id), 7);
                 }
             },
             ent);
@@ -1922,6 +1925,8 @@ std::string buildCsvBytes(const Project& project,
                           const VectorExportOptions& options,
                           bool isXyz) {
     const auto visibleSet = buildVisibleLayerSet(project);
+    // D-R2-1: junction Z from the shared resolver (user-set / terrain / 0), one per export.
+    const NodeElevationResolver elevations(project);
     auto conv = [&](double m) -> double {
         return convertLength(m, LengthUnit::Meter, options.targetUnit);
     };
@@ -1970,7 +1975,7 @@ std::string buildCsvBytes(const Project& project,
                 } else if constexpr (std::is_same_v<T, PumpEntity>) {
                     emitRow(e.position, 0.0, "PUMP_" + std::to_string(id));
                 } else if constexpr (std::is_same_v<T, HydraulicJunctionEntity>) {
-                    emitRow(e.position, e.elevationM.value_or(0.0), "JCT_" + std::to_string(id));
+                    emitRow(e.position, elevations.resolve(id), "JCT_" + std::to_string(id));
                 }
             },
             ent);
@@ -2205,6 +2210,8 @@ Status exportShpBundle(const Project& project,
                        const std::filesystem::path& shpPath,
                        const VectorExportOptions& options) {
     const auto visibleSet = buildVisibleLayerSet(project);
+    // D-R2-1: junction Z from the shared resolver (user-set / terrain / 0), one per export.
+    const NodeElevationResolver elevations(project);
     auto conv = [&](double m) -> double {
         return convertLength(m, LengthUnit::Meter, options.targetUnit);
     };
@@ -2299,7 +2306,7 @@ Status exportShpBundle(const Project& project,
                         layer, "PUMP_" + std::to_string(id)});
                 } else if constexpr (std::is_same_v<T, HydraulicJunctionEntity>) {
                     ptRecs.push_back(PtRecord{
-                        Point3D{conv(e.position.x), conv(e.position.y), conv(e.elevationM.value_or(0.0))},
+                        Point3D{conv(e.position.x), conv(e.position.y), conv(elevations.resolve(id))},
                         layer, "JCT_" + std::to_string(id)});
                 }
             },
@@ -3719,6 +3726,8 @@ Status exportDwg(const Project& project,
     Dwg_Object_BLOCK_HEADER* mspace = mspaceObj->tio.object->tio.BLOCK_HEADER;
 
     const auto visibleSet = buildVisibleLayerSet(project);
+    // D-R2-1: junction Z from the shared resolver (user-set / terrain / 0), one per export.
+    const NodeElevationResolver elevations(project);
     auto conv = [&](double meters) {
         return convertLength(meters, LengthUnit::Meter, options.targetUnit);
     };
@@ -3948,7 +3957,7 @@ Status exportDwg(const Project& project,
                 } else if constexpr (std::is_same_v<T, MiscHydraulicEntity>) {
                     emitPoint(layer, e.position, 0.0, 6);
                 } else if constexpr (std::is_same_v<T, HydraulicJunctionEntity>) {
-                    emitPoint(layer, e.position, e.elevationM.value_or(0.0), 7);
+                    emitPoint(layer, e.position, elevations.resolve(id), 7);
                 } else if constexpr (std::is_same_v<T, ControllerEntity> ||
                                      std::is_same_v<T, LightEntity> ||
                                      std::is_same_v<T, MiscElectricalEntity> ||

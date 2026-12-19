@@ -431,12 +431,13 @@ TEST_CASE("Pipe limits, degree caps, rollback, rubberband move & object info") {
     // ObjectInfo aggregates length, area, flow, elevation
     HydraulicJunctionEntity ej;
     ej.position = {50.0, 0.0};
-    ej.elevationM = 4.0;
+    setUserJunctionElevation(ej, 4.0);  // hand-entered (D-R2-1); a bare cache reads as 0
     auto ejRes = engine->placeHydraulicJunction(proj, ej);
     REQUIRE(ejRes.ok());
     const auto ejInfo = engine->computeObjectInfo(proj, {ejRes.value->placedId});
     CHECK(ejInfo.elevationM.has_value());
     CHECK_NEAR(*ejInfo.elevationM, 4.0, 1e-9);
+    CHECK(ejInfo.elevationUserSet);
 
     IrrigationAreaEntity area;
     area.vertices = {{0.0, 0.0}, {10.0, 0.0}, {10.0, 5.0}, {0.0, 5.0}};

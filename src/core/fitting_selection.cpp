@@ -160,11 +160,6 @@ constexpr double kFallbackMaxAngleDeg = 5.0;
         entity);
 }
 
-// D-R2-1: the shared node elevation resolver (user-set / terrain / flat).
-[[nodiscard]] double getNodeElevation(const Project& project, EntityId nodeId) {
-    return NodeElevationResolver(project).resolve(nodeId);
-}
-
 [[nodiscard]] std::string formatEntityType(EntityType type) {
     switch (type) {
         case EntityType::WaterSupply: return "WaterSupply";
@@ -896,6 +891,10 @@ void collectEnabledGroup(const std::vector<ItemT>& source,
 int stripCollinearJunctions(Project& project) {
     int stripped = 0;
     bool progress = true;
+    // D-R2-1: one shared resolver for the whole strip (its constructor scans the
+    // project). Stripping only erases pipes / junctions and never moves a node, so
+    // elevations resolved earlier stay valid.
+    const NodeElevationResolver elevations(project);
 
     while (progress) {
         progress = false;
@@ -1036,7 +1035,7 @@ int stripCollinearJunctions(Project& project) {
                     const double dx = posB.x - posA.x;
                     const double dy = posB.y - posA.y;
                     const double dz =
-                        getNodeElevation(project, otherB) - getNodeElevation(project, otherA);
+                        elevations.resolve(otherB) - elevations.resolve(otherA);
                     mutA->hydraulicResult->length2dM = std::hypot(dx, dy);
                     mutA->hydraulicResult->length3dM = std::sqrt(dx * dx + dy * dy + dz * dz);
                 }

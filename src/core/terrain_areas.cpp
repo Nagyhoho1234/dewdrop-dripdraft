@@ -2653,10 +2653,17 @@ public:
         NodeElevationUpdateSummary summary;
         const auto tin = getOrBuildTin(project);
 
+        // D-R2-1: a user-set junction elevation is never overwritten; any other
+        // junction elevation is a cache refreshed here and stays non-user-set.
         if (!tin->hasAnyFeatures) {
             summary.isFlatProject = true;
             for (auto& [_, ent] : project.entities) {
                 if (auto* junction = std::get_if<HydraulicJunctionEntity>(&ent)) {
+                    if (hasUserJunctionElevation(*junction)) {
+                        ++summary.userSetKeptCount;
+                        continue;
+                    }
+                    junction->elevationUserSet = false;
                     junction->elevationM = 0.0;
                     ++summary.interpolatedCount;
                 }
@@ -2668,7 +2675,12 @@ public:
 
         for (auto& [id, ent] : project.entities) {
             if (auto* junction = std::get_if<HydraulicJunctionEntity>(&ent)) {
+                if (hasUserJunctionElevation(*junction)) {
+                    ++summary.userSetKeptCount;
+                    continue;
+                }
                 const auto sample = tin->sample(junction->position);
+                junction->elevationUserSet = false;
                 junction->elevationM = sample.elevationM;
                 if (sample.outsideSupportedDomain) {
                     ++summary.unknownOutsideDomainCount;
@@ -2746,10 +2758,15 @@ public:
                 "Pipe endpoint is not a valid hydraulic node.");
         }
 
+        // Same rules as NodeElevationResolver (D-R2-1): user-set junction elevation,
+        // else this engine's TIN sample (0 m on a flat project). A non-user junction
+        // elevation is only a run cache and is never read. The resolver itself is not
+        // used here: it samples through its own engine, and this one already owns the
+        // TIN (and its test options).
         std::shared_ptr<const TerrainTin> cachedTin;
         auto resolveZ = [&](EntityId nodeId, const EntityVariant& nodeEnt, const Point2D& pos) -> Result<double> {
             if (const auto* j = std::get_if<HydraulicJunctionEntity>(&nodeEnt)) {
-                if (j->elevationM.has_value()) {
+                if (hasUserJunctionElevation(*j)) {
                     return Result<double>::success(*j->elevationM);
                 }
             }

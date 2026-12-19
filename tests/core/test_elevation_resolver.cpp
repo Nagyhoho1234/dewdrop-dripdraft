@@ -1,14 +1,22 @@
 // D-R2-1: one shared node elevation resolver; user-set junction elevations are
 // always respected, any other junction elevation is only a run cache.
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "irrigation/contracts/bom_costing.hpp"
+#include "irrigation/contracts/cad_import_export.hpp"
 #include "irrigation/contracts/fitting_selection.hpp"
 #include "irrigation/contracts/hydraulic_engine.hpp"
 #include "irrigation/contracts/hydraulic_reports.hpp"
 #include "irrigation/contracts/labeling.hpp"
+#include "irrigation/contracts/network_layout.hpp"
+#include "irrigation/contracts/terrain_areas.hpp"
 #include "../../src/core/elevation_resolver.hpp"
 #include "test_harness.hpp"
 
@@ -401,4 +409,248 @@ TEST_CASE("Elevation resolver: a hand-entered elevation stays through terrain ru
     const auto bom = createBomCostingEngine()->generateBomReport(BomReportKind::Bom, proj);
     REQUIRE(bom.ok());
     CHECK_NEAR(bomQuantity(*bom.value, "P25"), std::sqrt(26.0) + std::sqrt(146.0), 1e-9);
+}
+
+// ---------------------------------------------------------------------------
+// R2b: the remaining consumers (Tools -> interpolate, 3D length query, Object
+// Info, CAD export) go through the same resolution rules.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Interpolate node elevations keeps user-set junctions, resets the stale cache") {
+    auto proj = makeCatalogProject();
+    HydraulicJunctionEntity stale;
+    stale.position = {10.0, 0.0};
+    stale.elevationM = 50.0;  // cache of a design on terrain that was deleted since
+    const EntityId staleId = proj.addEntity(stale);
+    HydraulicJunctionEntity user;
+    user.position = {12.0, 0.0};
+    setUserJunctionElevation(user, 7.25);
+    const EntityId userId = proj.addEntity(user);
+    HydraulicJunctionEntity flagOnly;  // flag without a value: not a user elevation
+    flagOnly.position = {14.0, 0.0};
+    flagOnly.elevationUserSet = true;
+    const EntityId flagOnlyId = proj.addEntity(flagOnly);
+
+    const auto terrain = createTerrainEngine();
+    // Flat project.
+    const auto flat = terrain->interpolateProjectNodeElevations(proj);
+    CHECK(flat.isFlatProject);
+    CHECK_EQ(flat.interpolatedCount, 2);
+    CHECK_EQ(flat.userSetKeptCount, 1);
+    REQUIRE(junctionOf(proj, staleId).elevationM.has_value());
+    CHECK_NEAR(*junctionOf(proj, staleId).elevationM, 0.0, 0.0);
+    CHECK(!junctionOf(proj, staleId).elevationUserSet);
+    CHECK_NEAR(*junctionOf(proj, flagOnlyId).elevationM, 0.0, 0.0);
+    CHECK(!junctionOf(proj, flagOnlyId).elevationUserSet);
+    CHECK(junctionOf(proj, userId).elevationUserSet);
+    CHECK_NEAR(*junctionOf(proj, userId).elevationM, 7.25, 0.0);
+
+    // Terrain project (z = x): others sampled, user-set untouched.
+    std::get<HydraulicJunctionEntity>(*proj.findEntityMutable(staleId)).elevationM = 50.0;
+    addPlaneTerrain(proj, 0.0, 1.0);
+    const auto onTerrain = terrain->interpolateProjectNodeElevations(proj);
+    CHECK(!onTerrain.isFlatProject);
+    CHECK_EQ(onTerrain.interpolatedCount, 2);
+    CHECK_EQ(onTerrain.userSetKeptCount, 1);
+    CHECK_NEAR(*junctionOf(proj, staleId).elevationM, 10.0, 1e-9);
+    CHECK(!junctionOf(proj, staleId).elevationUserSet);
+    CHECK_NEAR(*junctionOf(proj, flagOnlyId).elevationM, 14.0, 1e-9);
+    CHECK(junctionOf(proj, userId).elevationUserSet);
+    CHECK_NEAR(*junctionOf(proj, userId).elevationM, 7.25, 0.0);
+    // The tool agrees with the shared resolver.
+    const NodeElevationResolver r(proj);
+    CHECK_NEAR(r.resolve(staleId), *junctionOf(proj, staleId).elevationM, 0.0);
+    CHECK_NEAR(r.resolve(userId), 7.25, 0.0);
+}
+
+TEST_CASE("computePipeLength3D resolves ends like the resolver, never the stale cache") {
+    auto proj = makeCatalogProject();
+    HydraulicJunctionEntity a;
+    a.position = {0.0, 0.0};
+    a.elevationM = 50.0;  // stale cache
+    const EntityId aId = proj.addEntity(a);
+    HydraulicJunctionEntity b;
+    b.position = {3.0, 4.0};
+    const EntityId bId = proj.addEntity(b);
+    HydraulicJunctionEntity u;
+    u.position = {3.0, 4.0};
+    setUserJunctionElevation(u, 12.0);
+    const EntityId uId = proj.addEntity(u);
+    PipeEntity pab;
+    pab.startNodeId = aId;
+    pab.endNodeId = bId;
+    const EntityId pabId = proj.addEntity(pab);
+    PipeEntity pau;
+    pau.startNodeId = aId;
+    pau.endNodeId = uId;
+    const EntityId pauId = proj.addEntity(pau);
+
+    const auto terrain = createTerrainEngine();
+    // Flat: stale 50 m is ignored -> 0 m; the user-set 12 m counts.
+    const auto lab = terrain->computePipeLength3D(proj, pabId);
+    REQUIRE(lab.ok());
+    CHECK_NEAR(*lab.value, 5.0, 1e-9);
+    const auto lau = terrain->computePipeLength3D(proj, pauId);
+    REQUIRE(lau.ok());
+    CHECK_NEAR(*lau.value, 13.0, 1e-9);
+
+    // Terrain z = 10 + x: A samples 10 (not 50), B samples 13, U stays 12.
+    addPlaneTerrain(proj, 10.0, 1.0);
+    const auto tab = terrain->computePipeLength3D(proj, pabId);
+    REQUIRE(tab.ok());
+    CHECK_NEAR(*tab.value, std::sqrt(25.0 + 9.0), 1e-9);
+    const auto tau = terrain->computePipeLength3D(proj, pauId);
+    REQUIRE(tau.ok());
+    CHECK_NEAR(*tau.value, std::sqrt(25.0 + 4.0), 1e-9);
+}
+
+TEST_CASE("Object Info reports the resolved node elevation and whether it is user-set") {
+    auto proj = makeCatalogProject();
+    HydraulicJunctionEntity stale;
+    stale.position = {0.0, 0.0};
+    stale.elevationM = 50.0;
+    const EntityId staleId = proj.addEntity(stale);
+    HydraulicJunctionEntity user;
+    user.position = {3.0, 4.0};
+    setUserJunctionElevation(user, 12.0);
+    const EntityId userId = proj.addEntity(user);
+    PipeEntity p;
+    p.startNodeId = staleId;
+    p.endNodeId = userId;
+    const EntityId pId = proj.addEntity(p);
+
+    const auto layout = createNetworkLayoutEngine();
+    const auto si = layout->computeObjectInfo(proj, {staleId});
+    REQUIRE(si.elevationM.has_value());
+    CHECK_NEAR(*si.elevationM, 0.0, 0.0);
+    CHECK(!si.elevationUserSet);
+    const auto ui = layout->computeObjectInfo(proj, {userId});
+    REQUIRE(ui.elevationM.has_value());
+    CHECK_NEAR(*ui.elevationM, 12.0, 0.0);
+    CHECK(ui.elevationUserSet);
+    const auto pi = layout->computeObjectInfo(proj, {pId});
+    CHECK_NEAR(pi.cumulativeLength3dM, 13.0, 1e-9);  // dz = 12 - 0, not 12 - 50
+
+    // On terrain (z = x) any hydraulic node shows its sampled elevation.
+    addPlaneTerrain(proj, 0.0, 1.0);
+    const EntityId outId = addDemandOutlet(proj, {7.0, 1.0});
+    const auto oi = layout->computeObjectInfo(proj, {outId});
+    REQUIRE(oi.elevationM.has_value());
+    CHECK_NEAR(*oi.elevationM, 7.0, 1e-9);
+    CHECK(!oi.elevationUserSet);
+}
+
+namespace {
+
+std::string readWholeFile(const std::filesystem::path& path) {
+    std::ifstream ifs(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+}
+
+// Z (group 30) of the DXF POINT whose X (group 10) equals `x`.
+std::optional<double> dxfPointZ(const std::string& dxf, double x) {
+    std::istringstream in(dxf);
+    std::vector<std::string> lines;
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        lines.push_back(line);
+    }
+    for (std::size_t i = 0; i + 1 < lines.size(); ++i) {
+        if (lines[i] != "0" || lines[i + 1] != "POINT") {
+            continue;
+        }
+        std::optional<double> px;
+        for (std::size_t k = i + 2; k + 1 < lines.size() && lines[k] != "0"; k += 2) {
+            if (lines[k] == "10") {
+                px = std::stod(lines[k + 1]);
+            } else if (lines[k] == "30" && px.has_value() && std::abs(*px - x) < 1e-9) {
+                return std::stod(lines[k + 1]);
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+// Z column of the CSV row labelled `label`.
+std::optional<double> csvRowZ(const std::string& csv, const std::string& label) {
+    std::istringstream in(csv);
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const auto lastComma = line.rfind(',');
+        if (lastComma == std::string::npos || line.substr(lastComma + 1) != label) {
+            continue;
+        }
+        const auto c1 = line.find(',');
+        const auto c2 = line.find(',', c1 + 1);
+        return std::stod(line.substr(c2 + 1, lastComma - c2 - 1));
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("CAD export writes the resolved junction Z, not the stale cache") {
+    auto proj = makeCatalogProject();
+    HydraulicJunctionEntity stale;
+    stale.position = {10.0, 0.0};
+    stale.elevationM = 50.0;
+    const EntityId staleId = proj.addEntity(stale);
+    HydraulicJunctionEntity user;
+    user.position = {12.0, 0.0};
+    setUserJunctionElevation(user, 7.25);
+    const EntityId userId = proj.addEntity(user);
+
+    const auto dir = std::filesystem::temp_directory_path() / "irrigation_r2b_export";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    const auto cad = createCadImportExportEngine();
+
+    auto exportBoth = [&](const std::string& tag) {
+        VectorExportOptions dxfOpts;
+        dxfOpts.format = VectorFileFormat::Dxf;
+        const auto dxfPath = dir / ("r2b_" + tag + ".dxf");
+        REQUIRE(cad->exportVectorFile(proj, dxfPath, dxfOpts).ok());
+        VectorExportOptions csvOpts;
+        csvOpts.format = VectorFileFormat::Csv;
+        const auto csvPath = dir / ("r2b_" + tag + ".csv");
+        REQUIRE(cad->exportVectorFile(proj, csvPath, csvOpts).ok());
+        return std::make_pair(readWholeFile(dxfPath), readWholeFile(csvPath));
+    };
+
+    // Flat: stale junction -> 0, user-set -> 7.25.
+    {
+        const auto [dxf, csv] = exportBoth("flat");
+        const auto zStale = dxfPointZ(dxf, 10.0);
+        const auto zUser = dxfPointZ(dxf, 12.0);
+        REQUIRE(zStale.has_value());
+        REQUIRE(zUser.has_value());
+        CHECK_NEAR(*zStale, 0.0, 1e-9);
+        CHECK_NEAR(*zUser, 7.25, 1e-9);
+        const auto cStale = csvRowZ(csv, "JCT_" + std::to_string(staleId));
+        const auto cUser = csvRowZ(csv, "JCT_" + std::to_string(userId));
+        REQUIRE(cStale.has_value());
+        REQUIRE(cUser.has_value());
+        CHECK_NEAR(*cStale, 0.0, 1e-9);
+        CHECK_NEAR(*cUser, 7.25, 1e-9);
+    }
+    // Terrain z = x: stale junction -> 10 (TIN), user-set still 7.25.
+    addPlaneTerrain(proj, 0.0, 1.0);
+    {
+        const auto [dxf, csv] = exportBoth("terrain");
+        const auto zStale = dxfPointZ(dxf, 10.0);
+        REQUIRE(zStale.has_value());
+        CHECK_NEAR(*zStale, 10.0, 1e-6);
+        const auto zUser = dxfPointZ(dxf, 12.0);
+        REQUIRE(zUser.has_value());
+        CHECK_NEAR(*zUser, 7.25, 1e-9);
+        const auto cStale = csvRowZ(csv, "JCT_" + std::to_string(staleId));
+        REQUIRE(cStale.has_value());
+        CHECK_NEAR(*cStale, 10.0, 1e-6);
+    }
+    std::filesystem::remove_all(dir, ec);
 }

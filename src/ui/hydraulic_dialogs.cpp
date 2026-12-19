@@ -1721,7 +1721,9 @@ ObjectInfoDialog::ObjectInfoDialog(
                                                *summary.elevationM,
                                                irrigation::core::LengthUnit::Meter,
                                                units.distance), 2))
-                                      .arg(dSym)
+                                      .arg(dSym) +
+                                      (summary.elevationUserSet ? tr(" (user-set)")
+                                                                : tr(" (auto)"))
                                 : tr("N/A");
 
     form->addRow(tr("UID:"), makeVal(uidStr, QStringLiteral("objInfoUid")));

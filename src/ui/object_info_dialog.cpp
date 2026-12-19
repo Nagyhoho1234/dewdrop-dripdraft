@@ -17,6 +17,8 @@
 #include <QStringList>
 #include <QVBoxLayout>
 
+#include "irrigation/contracts/network_layout.hpp"
+
 namespace irrigation::ui {
 
 namespace {
@@ -216,8 +218,15 @@ void EntityObjectInfoDialog::rebuildText() {
         } else if constexpr (std::is_same_v<T, HydraulicJunctionEntity>) {
             lines << QStringLiteral("Position:    %1").arg(fmtPt(e.position));
             lines << QStringLiteral("Permanent:   %1").arg(e.permanent ? QStringLiteral("Yes") : QStringLiteral("No"));
-            if (e.elevationM.has_value()) {
-                lines << QStringLiteral("Elevation:   %1 m").arg(formatNumber(*e.elevationM, 3));
+            // D-R2-1: the resolved elevation (user-set, else terrain, else 0);
+            // a non-user value stored on the junction is only a run cache.
+            const auto info = irrigation::core::createNetworkLayoutEngine()->computeObjectInfo(
+                project_, {entityId_});
+            if (info.elevationM.has_value()) {
+                lines << QStringLiteral("Elevation:   %1 m %2")
+                             .arg(formatNumber(*info.elevationM, 3),
+                                  info.elevationUserSet ? QStringLiteral("(user-set)")
+                                                        : QStringLiteral("(auto)"));
             }
         } else if constexpr (std::is_same_v<T, TapeEntity>) {
             lines << QStringLiteral("Catalog ID:  %1").arg(QString::fromStdString(e.catalogTapeId));

@@ -48,6 +48,7 @@ struct ConvertToElevationsResult {
 struct NodeElevationUpdateSummary {
     int interpolatedCount = 0;
     int unknownOutsideDomainCount = 0;
+    int userSetKeptCount = 0;  // hand-entered junction elevations left untouched (D-R2-1)
     bool isFlatProject = false;
     std::vector<Diagnostic> diagnostics;
 };

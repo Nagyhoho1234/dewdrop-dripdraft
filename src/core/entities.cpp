@@ -78,4 +78,18 @@ std::string defaultLayerForEntityType(EntityType type) {
     return builtInLayerName(BuiltInLayerId::Drawing);
 }
 
+void setUserJunctionElevation(HydraulicJunctionEntity& junction, double elevationM) {
+    junction.elevationM = elevationM;
+    junction.elevationUserSet = true;
+}
+
+void clearUserJunctionElevation(HydraulicJunctionEntity& junction) {
+    junction.elevationUserSet = false;
+    junction.elevationM.reset();
+}
+
+bool hasUserJunctionElevation(const HydraulicJunctionEntity& junction) {
+    return junction.elevationUserSet && junction.elevationM.has_value();
+}
+
 }  // namespace irrigation::core

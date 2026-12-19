@@ -2156,6 +2156,7 @@ json entityToJson(const EntityVariant& entity) {
                 writeEntityBase(j, "hydraulic_junction", e.base);
                 j["position"] = toJson(e.position);
                 j["elevation_m"] = optDoubleToJson(e.elevationM);
+                j["elevation_user_set"] = e.elevationUserSet;
                 j["permanent"] = e.permanent;
                 j["symbol_name"] = e.symbolName;
                 j["symbol_size"] = e.symbolSize;
@@ -2413,6 +2414,8 @@ std::optional<EntityVariant> parseEntity(const json& j) {
             e.position = parsePoint2D(*it);
         }
         e.elevationM = getOptionalDouble(j, "elevation_m");
+        // D-R2-1: legacy files have no flag -> their elevations are a run cache.
+        e.elevationUserSet = getOr<bool>(j, "elevation_user_set", false);
         e.permanent = getOr<bool>(j, "permanent", false);
         e.symbolName = getOr<std::string>(j, "symbol_name", "");
         e.symbolSize = getOr<int>(j, "symbol_size", 5);
@@ -2423,8 +2426,8 @@ std::optional<EntityVariant> parseEntity(const json& j) {
         e.selectedFittings = parseSelectedFittings(j);
         captureUnknownFrom(
             j, {"type", "uid", "layer", "user_attributes", "position",
-                "elevation_m", "permanent", "symbol_name", "symbol_size", "color",
-                "orientation_deg", "selected_fittings"},
+                "elevation_m", "elevation_user_set", "permanent", "symbol_name",
+                "symbol_size", "color", "orientation_deg", "selected_fittings"},
             e.base.unknown);
         return e;
     }

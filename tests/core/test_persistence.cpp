@@ -1022,3 +1022,56 @@ TEST_CASE("R4: backup purge matches the project stem case-insensitively on Windo
     CHECK(fs::exists(foreign));
 }
 #endif
+
+TEST_CASE("Repository round-trips the junction user-set elevation flag (D-R2-1)") {
+    auto repo = createProjectRepository();
+    Project proj = Project::createNew(UnitPreset::Metric, DesignSize::Medium);
+    HydraulicJunctionEntity user;
+    user.position = {1.0, 2.0};
+    setUserJunctionElevation(user, 7.25);
+    const EntityId userId = proj.addEntity(user);
+    HydraulicJunctionEntity cached;
+    cached.position = {3.0, 4.0};
+    cached.elevationM = 50.0;  // run cache only
+    const EntityId cachedId = proj.addEntity(cached);
+
+    const auto json = repo->serializeToJson(proj, false);
+    REQUIRE(json.ok());
+    CHECK(json.value->find("\"elevation_user_set\"") != std::string::npos);
+
+    LoadOptions opts;
+    opts.validateOnLoad = false;
+    const auto loaded = repo->deserializeFromJson(*json.value, opts);
+    REQUIRE(loaded.ok());
+    const auto& u = std::get<HydraulicJunctionEntity>(*loaded.value->findEntity(userId));
+    CHECK(u.elevationUserSet);
+    REQUIRE(u.elevationM.has_value());
+    CHECK_NEAR(*u.elevationM, 7.25, 0.0);
+    const auto& c = std::get<HydraulicJunctionEntity>(*loaded.value->findEntity(cachedId));
+    CHECK(!c.elevationUserSet);
+    REQUIRE(c.elevationM.has_value());
+    CHECK_NEAR(*c.elevationM, 50.0, 0.0);
+    CHECK(*loaded.value == proj);
+    // The flag is a known key, not preserved as an unknown field.
+    CHECK(u.base.unknown.empty());
+}
+
+TEST_CASE("Repository loads legacy junctions without the user-set flag as cache (D-R2-1)") {
+    auto repo = createProjectRepository();
+    const std::string raw = R"({
+        "entities": [
+            {"type": "hydraulic_junction", "uid": 4, "layer": "JUNCTIONS", "user_attributes": "",
+             "position": {"x": 1.0, "y": 2.0}, "elevation_m": 12.5, "permanent": true}
+        ],
+        "schema_version": 1
+    })";
+    LoadOptions opts;
+    opts.validateOnLoad = false;
+    const auto loaded = repo->deserializeFromJson(raw, opts);
+    REQUIRE(loaded.ok());
+    const auto& j = std::get<HydraulicJunctionEntity>(*loaded.value->findEntity(4));
+    CHECK(!j.elevationUserSet);
+    REQUIRE(j.elevationM.has_value());
+    CHECK_NEAR(*j.elevationM, 12.5, 0.0);
+    CHECK(!hasUserJunctionElevation(j));
+}

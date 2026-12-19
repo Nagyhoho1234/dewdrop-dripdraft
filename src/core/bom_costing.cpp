@@ -24,6 +24,7 @@
 #include "irrigation/contracts/number_format.hpp"
 #include "irrigation/contracts/terrain_areas.hpp"
 #include "irrigation/contracts/units.hpp"
+#include "elevation_resolver.hpp"
 
 namespace irrigation::core {
 
@@ -225,58 +226,8 @@ constexpr std::size_t kMaxCostedUniqueItems = 2000;
         ent);
 }
 
-[[nodiscard]] bool hasTerrainData(const Project& project) {
-    for (const auto& [_, ent] : project.entities) {
-        if (std::holds_alternative<ContourEntity>(ent) ||
-            std::holds_alternative<SpotHeightEntity>(ent)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-class BomElevationResolver {
-public:
-    explicit BomElevationResolver(const Project& project)
-        : project_(project), hasTerrain_(hasTerrainData(project)) {}
-
-    double resolve(EntityId nodeId) {
-        if (auto it = cache_.find(nodeId); it != cache_.end()) {
-            return it->second;
-        }
-        const EntityVariant* ent = project_.findEntity(nodeId);
-        if (ent == nullptr) {
-            return 0.0;
-        }
-        double elev = 0.0;
-        if (const auto* j = std::get_if<HydraulicJunctionEntity>(ent)) {
-            if (j->elevationM.has_value()) {
-                elev = *j->elevationM;
-                cache_.emplace(nodeId, elev);
-                return elev;
-            }
-        }
-        if (hasTerrain_) {
-            const Point2D pos = getNodePos(*ent);
-            if (!terrain_) {
-                terrain_ = createTerrainEngine();
-            }
-            const ElevationSampleResult sample =
-                terrain_->sampleElevation(project_, pos);
-            if (!sample.outsideSupportedDomain && sample.elevationM.has_value()) {
-                elev = *sample.elevationM;
-            }
-        }
-        cache_.emplace(nodeId, elev);
-        return elev;
-    }
-
-private:
-    const Project& project_;
-    bool hasTerrain_ = false;
-    std::unique_ptr<ITerrainEngine> terrain_;
-    std::unordered_map<EntityId, double> cache_;
-};
+// D-R2-1: BOM 3D pipe lengths use the shared node elevation resolver.
+using BomElevationResolver = NodeElevationResolver;
 
 [[nodiscard]] Point2D applyDisplayOrigin(const Point2D& pt, const WorkspaceSettings& ws) {
     if (ws.userOriginEnabled) {

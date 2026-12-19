@@ -17,6 +17,7 @@ add_library(irrigation_core STATIC
     node_topology.cpp
     terrain_areas.cpp
     hydraulics_models.cpp
+    elevation_resolver.cpp
     hydraulic_engine.cpp
     hydraulic_reports.cpp
     fitting_selection.cpp

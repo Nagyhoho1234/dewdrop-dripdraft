@@ -194,7 +194,12 @@ struct MiscHydraulicEntity {
 struct HydraulicJunctionEntity {
     EntityBase base;
     Point2D position;
+    // D-R2-1: with elevationUserSet the elevation was entered by hand and every
+    // module respects it. Otherwise elevationM is only a cache of the last design
+    // run (terrain-sampled, or 0 on a flat run) and is never read as truth: use
+    // the shared node elevation resolver instead.
     std::optional<double> elevationM;
+    bool elevationUserSet = false;
     bool permanent = false;
     std::string symbolName;
     int symbolSize = 5;
@@ -380,5 +385,14 @@ using EntityVariant = std::variant<
 [[nodiscard]] const EntityBase& getEntityBase(const EntityVariant& entity);
 [[nodiscard]] EntityBase& getEntityBaseMutable(EntityVariant& entity);
 [[nodiscard]] std::string defaultLayerForEntityType(EntityType type);
+
+// D-R2-1 junction elevation API. A hand-entered elevation is always respected by
+// the hydraulic engine, BOM, reports, fitting selection and labeling.
+void setUserJunctionElevation(HydraulicJunctionEntity& junction, double elevationM);
+// Back to automatic elevation (terrain-sampled on terrain runs, 0 on flat runs).
+// The cached value is dropped; the next design run fills it again.
+void clearUserJunctionElevation(HydraulicJunctionEntity& junction);
+// True when the junction carries a hand-entered elevation (flag set and a value).
+[[nodiscard]] bool hasUserJunctionElevation(const HydraulicJunctionEntity& junction);
 
 }  // namespace irrigation::core

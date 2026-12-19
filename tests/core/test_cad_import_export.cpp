@@ -1501,3 +1501,176 @@ TEST_CASE("WP4: -10,000 no-elevation sentinel, Douglas-Peucker and the 32,750-se
     CHECK(hasDiag(rg.value->diagnostics, "IMPORT-CONTOUR-SEGMENTS"));
     cleanupDir(dir);
 }
+
+
+TEST_CASE("R4: DXF TEXT/INSERT honour negative-Z extrusion; tilted normals are skipped with a diagnostic") {
+    const auto dir = makeTempDir("irr_cad_r4_extrusion");
+    auto engine = createCadImportExportEngine();
+
+    // OCS (0,0,-1): x is mirrored, a rotation r becomes 180 - r.
+    writeTextFile(dir / "ext.dxf", dxfDoc(
+        "0\nTEXT\n8\nA\n10\n5\n20\n1\n30\n0\n40\n0.5\n1\nHi\n50\n30\n210\n0\n220\n0\n230\n-1\n"
+        "0\nINSERT\n8\nA\n2\nBLK\n10\n7\n20\n2\n30\n0\n50\n10\n210\n0\n220\n0\n230\n-1\n"));
+    Project p = Project::createNew();
+    const auto r = engine->importVectorFile(p, dir / "ext.dxf");
+    REQUIRE(r.ok());
+    REQUIRE(r.value->createdEntityIds.size() == 2u);
+    const auto* t = std::get_if<GeometricPrimitiveEntity>(p.findEntity(r.value->createdEntityIds[0]));
+    const auto* ins = std::get_if<GeometricPrimitiveEntity>(p.findEntity(r.value->createdEntityIds[1]));
+    REQUIRE(t != nullptr);
+    REQUIRE(ins != nullptr);
+    CHECK_NEAR(t->points[0].x, -5.0, 1e-9);
+    CHECK_NEAR(t->points[0].y, 1.0, 1e-9);
+    CHECK_NEAR(t->rotationDeg, 150.0, 1e-9);
+    CHECK_NEAR(ins->points[0].x, -7.0, 1e-9);
+    CHECK_NEAR(ins->rotationDeg, 170.0, 1e-9);
+
+    // Tilted normal (0.6, 0, 0.8): cannot be shown in plan -> skipped + diagnostic; the plain
+    // entity after it still imports.
+    writeTextFile(dir / "tilt.dxf", dxfDoc(
+        "0\nCIRCLE\n8\nA\n10\n1\n20\n1\n40\n3\n210\n0.6\n220\n0\n230\n0.8\n"
+        "0\nTEXT\n8\nA\n10\n1\n20\n1\n40\n0.5\n1\nT\n210\n0\n220\n0.6\n230\n0.8\n"
+        "0\nCIRCLE\n8\nA\n10\n2\n20\n2\n40\n1\n"));
+    Project q = Project::createNew();
+    const auto rq = engine->importVectorFile(q, dir / "tilt.dxf");
+    REQUIRE(rq.ok());
+    CHECK_EQ(rq.value->entitiesImported, 1);
+    CHECK(hasDiag(rq.value->diagnostics, "CAD-EXTRUSION-TILTED"));
+    cleanupDir(dir);
+}
+
+TEST_CASE("R4: TAB-delimited CSV with decimal commas imports") {
+    const auto dir = makeTempDir("irr_cad_r4_tabcsv");
+    auto engine = createCadImportExportEngine();
+    writeTextFile(dir / "tab.txt", "X\tY\tZ\n10,5\t20,25\t3,5\n11.5\t21\t4\n");
+    Project p = Project::createNew();
+    const auto r = engine->importVectorFile(p, dir / "tab.txt");
+    REQUIRE(r.ok());
+    REQUIRE(r.value->spotHeightsCreated == 2);
+    const auto* a = std::get_if<SpotHeightEntity>(p.findEntity(r.value->createdEntityIds[0]));
+    REQUIRE(a != nullptr);
+    CHECK_NEAR(a->position.x, 10.5, 1e-12);
+    CHECK_NEAR(a->position.y, 20.25, 1e-12);
+    CHECK_NEAR(a->heightM, 3.5, 1e-12);
+    cleanupDir(dir);
+}
+
+TEST_CASE("R4: DXF export keeps sanitized layer names unique (A/B vs A_B)") {
+    const auto dir = makeTempDir("irr_cad_r4_layers");
+    auto engine = createCadImportExportEngine();
+    Project src = Project::createNew();
+    for (const char* name : {"A/B", "A_B"}) {
+        Layer l;
+        l.name = name;
+        l.isBuiltIn = false;
+        l.show = true;
+        l.print = true;
+        src.layers.push_back(l);
+        GeometricPrimitiveEntity g;
+        g.base.layer = name;
+        g.kind = GeometricPrimitiveKind::SingleLine;
+        g.points = {{0.0, 0.0}, {1.0, 1.0}};
+        src.addEntity(g);
+    }
+    const auto out = dir / "layers.dxf";
+    REQUIRE(engine->exportVectorFile(src, out).ok());
+
+    Project dst = Project::createNew();
+    const auto imp = engine->importVectorFile(dst, out);
+    REQUIRE(imp.ok());
+    std::map<std::string, int> perLayer;
+    for (const auto& [id, ent] : dst.entities) {
+        (void)id;
+        if (const auto* g = std::get_if<GeometricPrimitiveEntity>(&ent)) {
+            ++perLayer[g->base.layer];
+        }
+    }
+    CHECK_EQ(perLayer.size(), std::size_t{2});
+    CHECK_EQ(perLayer["A_B"], 1);
+    CHECK_EQ(perLayer["A_B_2"], 1);
+    cleanupDir(dir);
+}
+
+TEST_CASE("R4: convertLinesToPipes is all-or-nothing per source line") {
+    Project proj = Project::createNew();
+    GeometricPrimitiveEntity line;
+    line.kind = GeometricPrimitiveKind::Polyline;
+    // Second segment (0.1 m) is below the 0.25 m snap tolerance: it collapses onto the shared
+    // junction and cannot be placed as a pipe.
+    line.points = {{0.0, 0.0}, {10.0, 0.0}, {10.1, 0.0}};
+    const EntityId lineId = proj.addEntity(line);
+
+    auto engine = createCadImportExportEngine();
+    GeometryConversionOptions opts;
+    opts.snapToleranceM = 0.25;
+    opts.catalogPipeId = "PIPE-25";
+
+    const auto countPipes = [&]() {
+        int n = 0;
+        for (const auto& [id, ent] : proj.entities) {
+            (void)id;
+            if (std::holds_alternative<PipeEntity>(ent)) ++n;
+        }
+        return n;
+    };
+    const std::size_t entitiesBefore = proj.entities.size();
+    const auto r1 = engine->convertLinesToPipes(proj, {lineId}, opts);
+    REQUIRE(r1.ok());
+    if (r1.value->convertedCount == 1) {
+        // The placement engine accepted every segment: the source line is gone, no leftovers.
+        CHECK(proj.findEntity(lineId) == nullptr);
+        CHECK_EQ(countPipes(), 2);
+    } else {
+        // Partial failure: nothing may remain of the partial conversion; the source is kept.
+        CHECK_EQ(r1.value->skippedCount, 1);
+        CHECK(proj.findEntity(lineId) != nullptr);
+        CHECK_EQ(countPipes(), 0);
+        CHECK_EQ(proj.entities.size(), entitiesBefore);
+        CHECK(r1.value->createdEntityIds.empty());
+        // Re-running cannot duplicate anything.
+        const auto r2 = engine->convertLinesToPipes(proj, {lineId}, opts);
+        REQUIRE(r2.ok());
+        CHECK_EQ(proj.entities.size(), entitiesBefore);
+    }
+}
+
+TEST_CASE("R4: DWG export/import works through a folder with non-ANSI characters") {
+    const auto base = makeTempDir("irr_cad_r4_dwg_unicode");
+    const auto dir = base / std::filesystem::path(u8"\u00F6nt\u00F6z\u00E9s_\u0171_\u704C\u6E89");
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    REQUIRE(!ec);
+    auto engine = createCadImportExportEngine();
+
+    Project src = Project::createNew();
+    GeometricPrimitiveEntity line;
+    line.kind = GeometricPrimitiveKind::SingleLine;
+    line.points = {{0.0, 0.0}, {12.5, 4.0}};
+    src.addEntity(line);
+
+    const auto out = dir / std::filesystem::path(u8"terv_\u0151.dwg");
+    VectorExportOptions dwgOpts;
+    dwgOpts.format = VectorFileFormat::Dwg;
+    const auto ex = engine->exportVectorFile(src, out, dwgOpts);
+    REQUIRE(ex.ok());
+    CHECK(std::filesystem::exists(out));
+    {
+        std::ifstream ifs(out, std::ios::binary);
+        std::string header(6, '\0');
+        ifs.read(header.data(), 6);
+        CHECK(header.compare(0, 6, "AC1015") == 0);
+    }
+    // No stray temp files next to the result.
+    int files = 0;
+    for (const auto& e : std::filesystem::directory_iterator(dir)) {
+        (void)e;
+        ++files;
+    }
+    CHECK_EQ(files, 1);
+
+    Project dst = Project::createNew();
+    const auto imp = engine->importVectorFile(dst, out);
+    REQUIRE(imp.ok());
+    CHECK(imp.value->entitiesImported >= 1);
+    cleanupDir(base);
+}

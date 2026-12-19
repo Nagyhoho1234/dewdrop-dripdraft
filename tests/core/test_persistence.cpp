@@ -957,3 +957,68 @@ TEST_CASE("WP3: backup purge only touches this project's backups and rejects '.'
     REQUIRE(wb.ok());
     CHECK(fs::exists(foreign));
 }
+
+
+TEST_CASE("R4: non-finite save error names the entity uid and field; subnormals are rejected on load") {
+    auto repo = createProjectRepository();
+    const auto ser = repo->serializeToJson(oneJunctionProject(std::numeric_limits<double>::quiet_NaN()), false);
+    REQUIRE(!ser.ok());
+    CHECK(ser.message.find("uid 1") != std::string::npos);
+    CHECK(ser.message.find("position") != std::string::npos);
+
+    // 1e-320 is a subnormal double: never a valid physical quantity.
+    const auto good = repo->serializeToJson(oneJunctionProject(), false);
+    REQUIRE(good.ok());
+    CHECK(!repo->deserializeFromJson(replaceFirst(*good.value, "123.456", "1e-320"),
+                                     noValidateLoad()).ok());
+    // Exact zero and tiny-but-normal values are still fine.
+    CHECK(repo->deserializeFromJson(replaceFirst(*good.value, "123.456", "0.0"),
+                                    noValidateLoad()).ok());
+    CHECK(repo->deserializeFromJson(replaceFirst(*good.value, "123.456", "1e-300"),
+                                    noValidateLoad()).ok());
+}
+
+TEST_CASE("R4: auto-backup writes a sanitized copy when the project holds a non-finite value") {
+    ScopedTempDir dir("r4_backup_nan");
+    auto backupSvc = createAutoBackupService();
+    auto repo = createProjectRepository();
+    const fs::path primary = dir.path / (std::string("nanproj") + kProjectFileExtension);
+
+    Project p = oneJunctionProject(std::numeric_limits<double>::infinity());
+    // A normal Save still refuses ...
+    CHECK(!repo->saveToFile(p, primary, SaveOptions{}).ok());
+    // ... but the backup does not fail forever.
+    const auto wb = backupSvc->writeBackup(p, primary);
+    REQUIRE(wb.ok());
+    CHECK(!wb.diagnostics.empty());
+    CHECK(wb.diagnostics.front().message.find("uid 1") != std::string::npos);
+    const auto loaded = repo->loadFromFile(wb.value->backupPath, noValidateLoad());
+    REQUIRE(loaded.ok());
+    REQUIRE(loaded.value->entities.size() == 1u);
+    const auto* j = std::get_if<HydraulicJunctionEntity>(&loaded.value->entities.begin()->second);
+    REQUIRE(j != nullptr);
+    CHECK_NEAR(j->position.x, 0.0, 1e-12);
+    CHECK_NEAR(j->position.y, 7.0, 1e-12);
+}
+
+#if defined(_WIN32) || defined(__APPLE__)
+TEST_CASE("R4: backup purge matches the project stem case-insensitively on Windows/macOS") {
+    ScopedTempDir dir("r4_stem_case");
+    auto backupSvc = createAutoBackupService();
+    const auto veryOld = fs::file_time_type::clock::now() - std::chrono::hours(24 * 60);
+    const fs::path primary = dir.path / (std::string("MyPlan") + kProjectFileExtension);
+    const fs::path lowerBackup =
+        dir.path / ("myplan.backup.20200101_120000_000" + std::string(kProjectFileExtension));
+    const fs::path foreign =
+        dir.path / ("other.backup.20200101_120000_000" + std::string(kProjectFileExtension));
+    for (const auto& f : {lowerBackup, foreign}) {
+        std::ofstream(f) << "x";
+        fs::last_write_time(f, veryOld);
+    }
+    const auto purged = backupSvc->purgeExpiredBackups(dir.path, 7, primary);
+    REQUIRE(purged.ok());
+    CHECK(*purged.value == 1);
+    CHECK(!fs::exists(lowerBackup));
+    CHECK(fs::exists(foreign));
+}
+#endif

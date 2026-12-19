@@ -15,6 +15,7 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <map>
 #include <sstream>
 #include <string_view>
 #include <unordered_map>
@@ -767,8 +768,38 @@ struct DxfEntityRecord {
     std::string styleName;
     std::vector<Point3D> vertices;
     std::vector<double> bulges;  // parallel to vertices (DXF code 42)
+    double normalX = 0.0;        // extrusion direction X (DXF code 210)
+    double normalY = 0.0;        // extrusion direction Y (DXF code 220)
     double normalZ = 1.0;        // extrusion direction Z (DXF code 230)
 };
+
+// Classification of an OCS extrusion direction for the 2D import. Only the two axis-aligned
+// normals (0,0,1) and (0,0,-1) can be mapped exactly onto the plan view; any other direction
+// tilts the entity's plane (circles become ellipses, arcs lose their angles) and is rejected
+// with a diagnostic instead of being silently imported as a pure mirror.
+enum class ExtrusionKind { Normal, Mirrored, Tilted };
+
+ExtrusionKind classifyExtrusion(double nx, double ny, double nz) {
+    constexpr double kTiltEps = 1e-6;
+    if (!std::isfinite(nx) || !std::isfinite(ny) || !std::isfinite(nz)) {
+        return ExtrusionKind::Normal;  // malformed: treat as default
+    }
+    if (std::abs(nx) > kTiltEps || std::abs(ny) > kTiltEps) {
+        return ExtrusionKind::Tilted;
+    }
+    return nz < 0.0 ? ExtrusionKind::Mirrored : ExtrusionKind::Normal;
+}
+
+Diagnostic makeTiltedExtrusionDiagnostic(const std::string& entityType, const std::string& layer) {
+    Diagnostic d;
+    d.severity = DiagnosticSeverity::Warning;
+    d.code = ErrorCode::InvalidArgument;
+    d.ruleId = "CAD-EXTRUSION-TILTED";
+    d.message = "Skipped " + entityType + " entity on layer '" + layer +
+                "': its extrusion direction is tilted (not parallel to the Z axis), so it "
+                "cannot be represented in the plan view.";
+    return d;
+}
 
 // Expands bulge segments (DXF 42: tan(sweep/4)) into chord approximations (<= 5 degrees each).
 std::vector<Point3D> expandBulges(const std::vector<Point3D>& v,
@@ -825,11 +856,24 @@ void finalizeDxfEntity(Project& project,
     // Extrusion normal (0,0,-1): the entity's OCS is mirrored about the Y axis (arbitrary
     // axis algorithm: Ax = (-1,0,0)). Convert to WCS so arcs/circles/polylines are not mirrored.
     const std::string extType = toUpperAscii(rec.type);
-    if (rec.normalZ < 0.0 &&
-        (extType == "ARC" || extType == "CIRCLE" || extType == "LWPOLYLINE" ||
-         extType == "POLYLINE")) {
+    const bool ocsEntity = extType == "ARC" || extType == "CIRCLE" || extType == "LWPOLYLINE" ||
+                           extType == "POLYLINE" || extType == "TEXT" || extType == "INSERT";
+    // (MTEXT insertion point and direction are WCS values, so its extrusion is irrelevant.)
+    const bool polyline3d = extType == "POLYLINE" && (rec.flags & 8) != 0;  // WCS vertices
+    const ExtrusionKind extKind =
+        (ocsEntity && !polyline3d) ? classifyExtrusion(rec.normalX, rec.normalY, rec.normalZ)
+                                   : ExtrusionKind::Normal;
+    if (extKind == ExtrusionKind::Tilted) {
+        result.diagnostics.push_back(makeTiltedExtrusionDiagnostic("DXF " + extType, rec.layer));
+        return;
+    }
+    if (extKind == ExtrusionKind::Mirrored) {
         const std::string& t = extType;
         rec.x1 = -rec.x1;
+        if (t == "TEXT" || t == "INSERT") {
+            // Direction (cos r, sin r) in the mirrored OCS maps to (-cos r, sin r) in WCS.
+            rec.rotation = 180.0 - rec.rotation;
+        }
         if (t == "ARC") {
             const double s0 = rec.startAngle;
             rec.startAngle = 180.0 - rec.endAngle;
@@ -1303,6 +1347,16 @@ Result<VectorImportResult> importDxf(Project& project,
                     current.bulges.back() = dv;
                 }
                 break;
+            case 210:
+                if (parseDoubleStrict(pair.value, dv)) {
+                    current.normalX = dv;
+                }
+                break;
+            case 220:
+                if (parseDoubleStrict(pair.value, dv)) {
+                    current.normalY = dv;
+                }
+                break;
             case 230:
                 if (parseDoubleStrict(pair.value, dv)) {
                     current.normalZ = dv;
@@ -1392,13 +1446,32 @@ std::string buildDxfBytes(const Project& project, const VectorExportOptions& opt
     oss << "9\n$INSUNITS\n70\n" << insUnits << "\n";
     oss << "0\nENDSEC\n";
 
+    // Sanitizing can map different project layers ("A/B" and "A_B") onto one DXF name, which
+    // would merge them on re-import. Hand out unique (case-insensitive, as DXF layers are)
+    // names: the first layer keeps its sanitized name, later collisions get "_2", "_3", ...
+    std::unordered_map<std::string, std::string> layerNameMap;
+    std::unordered_set<std::string> usedLayerNamesUpper;
+    auto uniqueLayerName = [&](const std::string& raw) -> std::string {
+        if (auto it = layerNameMap.find(raw); it != layerNameMap.end()) {
+            return it->second;
+        }
+        const std::string base = dxfName(raw);
+        std::string candidate = base;
+        for (int n = 2; usedLayerNamesUpper.count(toUpperAscii(candidate)) != 0; ++n) {
+            candidate = base + "_" + std::to_string(n);
+        }
+        usedLayerNamesUpper.insert(toUpperAscii(candidate));
+        layerNameMap.emplace(raw, candidate);
+        return candidate;
+    };
+
     // TABLES / LAYER
     oss << "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n";
     for (const auto& layer : project.layers) {
         if (options.visibleLayersOnly && !layer.show) {
             continue;
         }
-        oss << "0\nLAYER\n2\n" << dxfName(layer.name) << "\n70\n0\n62\n"
+        oss << "0\nLAYER\n2\n" << uniqueLayerName(layer.name) << "\n70\n0\n62\n"
             << colorToAci(layer.color) << "\n6\nCONTINUOUS\n";
     }
     oss << "0\nENDTAB\n0\nENDSEC\n";
@@ -1450,7 +1523,7 @@ std::string buildDxfBytes(const Project& project, const VectorExportOptions& opt
         if (!isLayerExportable(project, visibleSet, base.layer, options.visibleLayersOnly)) {
             continue;
         }
-        const std::string layer = dxfName(
+        const std::string layer = uniqueLayerName(
             base.layer.empty() ? defaultLayerForEntityType(getEntityType(ent)) : base.layer);
 
         std::visit(
@@ -1547,10 +1620,10 @@ char detectDelimiter(std::string_view line) {
     return ' ';
 }
 
-// Number parsing for delimited text. With a ';' delimiter a decimal comma ("12,5") is
-// accepted. Locale-independent (std::from_chars underneath).
+// Number parsing for delimited text. With a ';' or TAB delimiter (',' cannot be the field
+// separator there) a decimal comma ("12,5") is accepted. Locale-independent (std::from_chars underneath).
 bool parseDelimitedNumber(const std::string& token, char delim, double& out) {
-    if (delim == ';' && token.find(',') != std::string::npos &&
+    if ((delim == ';' || delim == '\t') && token.find(',') != std::string::npos &&
         token.find('.') == std::string::npos) {
         std::string t = token;
         std::replace(t.begin(), t.end(), ',', '.');
@@ -1805,7 +1878,7 @@ Result<VectorImportResult> importCsvLike(Project& project,
             ErrorCode::ParseError,
             "No data rows could be imported (" + std::to_string(rejectedRows + noElevSkipped) +
                 " row(s) rejected). Check the delimiter (',', ';', TAB, space) and the "
-                "decimal separator: with ';' both '12.5' and '12,5' are accepted.",
+                "decimal separator: with ';' or TAB both '12.5' and '12,5' are accepted.",
             result.diagnostics);
     }
     if (rejectedRows > 0) {
@@ -2887,6 +2960,128 @@ struct DwgPtrGuard {
     DwgPtrGuard& operator=(const DwgPtrGuard&) = delete;
 };
 
+// libredwg opens files with the narrow-character C runtime, so on Windows a path with
+// non-ANSI characters cannot be handed to it (path::string() would throw or garble it).
+// DwgIoPath yields a path libredwg can use: the path itself when it is plain ASCII, the 8.3
+// short name when the file exists and has one, otherwise a temporary ASCII-named copy that is
+// removed again by the destructor.
+class DwgIoPath {
+public:
+    DwgIoPath() = default;
+    DwgIoPath(const DwgIoPath&) = delete;
+    DwgIoPath& operator=(const DwgIoPath&) = delete;
+    ~DwgIoPath() {
+        if (!temp_.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(temp_, ec);
+        }
+    }
+
+    // Prepares `source` (must exist) for reading.
+    bool prepareRead(const std::filesystem::path& source, std::string& error) {
+#ifdef _WIN32
+        if (!isAscii(source)) {
+            const std::filesystem::path shortPath = shortName(source);
+            if (!shortPath.empty() && isAscii(shortPath)) {
+                usable_ = shortPath;
+                return true;
+            }
+            const std::filesystem::path tmp = uniqueTempFile(error);
+            if (tmp.empty()) return false;
+            temp_ = tmp;
+            std::error_code ec;
+            std::filesystem::copy_file(source, tmp, std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec) {
+                error = "Could not copy the DWG file to a temporary ASCII path: " + ec.message();
+                return false;
+            }
+            usable_ = tmp;
+            return true;
+        }
+#else
+        (void)error;
+#endif
+        usable_ = source;
+        return true;
+    }
+
+    // Prepares a scratch output file for `target`. `needsCopy()` tells whether the result has
+    // to be copied to the real (non-ASCII) destination afterwards.
+    bool prepareWrite(const std::filesystem::path& target, const std::filesystem::path& directOut,
+                      std::string& error) {
+#ifdef _WIN32
+        if (!isAscii(directOut) || !isAscii(target)) {
+            const std::filesystem::path tmp = uniqueTempFile(error);
+            if (tmp.empty()) return false;
+            temp_ = tmp;
+            usable_ = tmp;
+            needsCopy_ = true;
+            return true;
+        }
+#else
+        (void)target;
+        (void)error;
+#endif
+        usable_ = directOut;
+        return true;
+    }
+
+    [[nodiscard]] const std::filesystem::path& usable() const { return usable_; }
+    [[nodiscard]] bool needsCopy() const { return needsCopy_; }
+
+private:
+#ifdef _WIN32
+    static bool isAscii(const std::filesystem::path& p) {
+        for (wchar_t c : p.native()) {
+            if (c >= 0x80) return false;
+        }
+        return true;
+    }
+    static std::filesystem::path shortName(const std::filesystem::path& p) {
+        const DWORD need = ::GetShortPathNameW(p.c_str(), nullptr, 0);
+        if (need == 0) return {};
+        std::wstring buf(need, L'\0');
+        const DWORD got = ::GetShortPathNameW(p.c_str(), buf.data(), need);
+        if (got == 0 || got >= need) return {};
+        buf.resize(got);
+        return std::filesystem::path(buf);
+    }
+    static std::filesystem::path uniqueTempFile(std::string& error) {
+        std::vector<std::filesystem::path> dirs;
+        std::error_code ec;
+        const std::filesystem::path sys = std::filesystem::temp_directory_path(ec);
+        if (!ec) {
+            dirs.push_back(sys);
+            const std::filesystem::path s = shortName(sys);
+            if (!s.empty()) dirs.push_back(s);
+        }
+        {
+            wchar_t pub[MAX_PATH] = {};
+            const DWORD n = ::GetEnvironmentVariableW(L"PUBLIC", pub, MAX_PATH);
+            if (n > 0 && n < MAX_PATH) dirs.emplace_back(pub);
+        }
+        dirs.emplace_back(L"C:\\Users\\Public");
+        dirs.emplace_back(L"C:\\Windows\\Temp");
+        static std::atomic<std::uint64_t> counter{0};
+        for (const auto& d : dirs) {
+            if (!isAscii(d)) continue;
+            std::error_code dec;
+            if (!std::filesystem::is_directory(d, dec) || dec) continue;
+            return d / ("irrig_dwg_" + std::to_string(::GetCurrentProcessId()) + "_" +
+                        std::to_string(counter.fetch_add(1)) + ".dwg");
+        }
+        error = "No ASCII-only temporary directory is available for the DWG file.";
+        return {};
+    }
+#else
+    static bool isAscii(const std::filesystem::path&) { return true; }
+#endif
+
+    std::filesystem::path usable_;
+    std::filesystem::path temp_;
+    bool needsCopy_ = false;
+};
+
 std::string stripMtextFormatting(const std::string& raw) {
     std::string out;
     out.reserve(raw.size());
@@ -3056,8 +3251,18 @@ Result<VectorImportResult> importDwg(Project& project,
                                      const ImportExportSettings& settings) {
     DwgDataGuard guard;
     guard.dwg.opts = 0;
-    const std::string pathStr = filePath.string();
-    const int readErr = dwg_read_file(pathStr.c_str(), &guard.dwg);
+    const std::string pathStr = utf8::pathToUtf8(filePath);
+    DwgIoPath ioPath;
+    {
+        std::string prepErr;
+        if (!ioPath.prepareRead(filePath, prepErr)) {
+            return Result<VectorImportResult>::failure(
+                ErrorCode::IoError,
+                "Failed to read binary DWG file '" + pathStr + "': " + prepErr);
+        }
+    }
+    const std::string readPath = ioPath.usable().string();
+    const int readErr = dwg_read_file(readPath.c_str(), &guard.dwg);
     guard.active = true;
 
     if (readErr >= DWG_ERR_CRITICAL) {
@@ -3204,6 +3409,13 @@ Result<VectorImportResult> importDwg(Project& project,
                 }
                 // flag bit 512 = closed (bit 1 means "has extrusion", NOT closed).
                 const bool closed = (pl->flag & 512) != 0;
+                const ExtrusionKind lwKind =
+                    classifyExtrusion(pl->extrusion.x, pl->extrusion.y, pl->extrusion.z);
+                if (lwKind == ExtrusionKind::Tilted) {
+                    result.diagnostics.push_back(
+                        makeTiltedExtrusionDiagnostic("DWG LWPOLYLINE", layerName));
+                    break;
+                }
                 const double flipX = (pl->extrusion.z < 0.0) ? -1.0 : 1.0;
                 std::vector<Point3D> rawVerts;
                 std::vector<double> rawBulges(pl->num_points, 0.0);
@@ -3225,6 +3437,14 @@ Result<VectorImportResult> importDwg(Project& project,
             case DWG_TYPE_POLYLINE_2D: {
                 const Dwg_Entity_POLYLINE_2D* pl = ent->tio.POLYLINE_2D;
                 if (pl == nullptr) { pushUnsupported(); break; }
+                const ExtrusionKind p2Kind =
+                    classifyExtrusion(pl->extrusion.x, pl->extrusion.y, pl->extrusion.z);
+                if (p2Kind == ExtrusionKind::Tilted) {
+                    result.diagnostics.push_back(
+                        makeTiltedExtrusionDiagnostic("DWG POLYLINE_2D", layerName));
+                    break;
+                }
+                const double p2FlipX = (p2Kind == ExtrusionKind::Mirrored) ? -1.0 : 1.0;
                 std::vector<Point2D> pts;
                 for (BITCODE_BL vi = 0; vi < pl->num_owned; ++vi) {
                     if (pl->vertex == nullptr || pl->vertex[vi] == nullptr) continue;
@@ -3233,7 +3453,7 @@ Result<VectorImportResult> importDwg(Project& project,
                     if (vObj != nullptr && vObj->fixedtype == DWG_TYPE_VERTEX_2D &&
                         vObj->tio.entity != nullptr && vObj->tio.entity->tio.VERTEX_2D != nullptr) {
                         const auto* v = vObj->tio.entity->tio.VERTEX_2D;
-                        pts.push_back(xf.transform(v->point.x, v->point.y));
+                        pts.push_back(xf.transform(p2FlipX * v->point.x, v->point.y));
                     }
                 }
                 if (pts.size() < 2) { pushUnsupported(); break; }
@@ -3275,7 +3495,14 @@ Result<VectorImportResult> importDwg(Project& project,
                     pushInvalid();
                     break;
                 }
-                const double flipX = (ci->extrusion.z < 0.0) ? -1.0 : 1.0;
+                const ExtrusionKind ciKind =
+                    classifyExtrusion(ci->extrusion.x, ci->extrusion.y, ci->extrusion.z);
+                if (ciKind == ExtrusionKind::Tilted) {
+                    result.diagnostics.push_back(
+                        makeTiltedExtrusionDiagnostic("DWG CIRCLE", layerName));
+                    break;
+                }
+                const double flipX = (ciKind == ExtrusionKind::Mirrored) ? -1.0 : 1.0;
                 GeometricPrimitiveEntity g;
                 g.base.layer = ensureLayer(project, layerName, fallbackLayer,
                                            EntityType::GeometricPrimitive);
@@ -3298,7 +3525,14 @@ Result<VectorImportResult> importDwg(Project& project,
                     break;
                 }
                 // Extrusion (0,0,-1): OCS X axis points to -X, so the arc is mirrored in WCS.
-                const bool flipArc = ar->extrusion.z < 0.0;
+                const ExtrusionKind arKind =
+                    classifyExtrusion(ar->extrusion.x, ar->extrusion.y, ar->extrusion.z);
+                if (arKind == ExtrusionKind::Tilted) {
+                    result.diagnostics.push_back(
+                        makeTiltedExtrusionDiagnostic("DWG ARC", layerName));
+                    break;
+                }
+                const bool flipArc = arKind == ExtrusionKind::Mirrored;
                 GeometricPrimitiveEntity g;
                 g.base.layer = ensureLayer(project, layerName, fallbackLayer,
                                            EntityType::GeometricPrimitive);
@@ -3383,14 +3617,23 @@ Result<VectorImportResult> importDwg(Project& project,
             case DWG_TYPE_TEXT: {
                 Dwg_Entity_TEXT* tx = ent->tio.TEXT;
                 if (tx == nullptr) { pushUnsupported(); break; }
+                const ExtrusionKind txKind =
+                    classifyExtrusion(tx->extrusion.x, tx->extrusion.y, tx->extrusion.z);
+                if (txKind == ExtrusionKind::Tilted) {
+                    result.diagnostics.push_back(
+                        makeTiltedExtrusionDiagnostic("DWG TEXT", layerName));
+                    break;
+                }
+                const bool txMirror = txKind == ExtrusionKind::Mirrored;
                 GeometricPrimitiveEntity g;
                 g.base.layer = ensureLayer(project, layerName, fallbackLayer,
                                            EntityType::GeometricPrimitive);
                 g.kind = GeometricPrimitiveKind::Text;
-                g.points = {xf.transform(tx->ins_pt.x, tx->ins_pt.y)};
+                g.points = {xf.transform(txMirror ? -tx->ins_pt.x : tx->ins_pt.x, tx->ins_pt.y)};
                 g.text = dwgUtf8Field(tx, "TEXT", "text_value", tx->text_value);
                 g.textHeightM = std::max(0.01, xf.transformElevation(tx->height));
-                g.rotationDeg = tx->rotation * (180.0 / kPi);
+                g.rotationDeg = txMirror ? 180.0 - tx->rotation * (180.0 / kPi)
+                                         : tx->rotation * (180.0 / kPi);
                 g.color = color;
                 result.createdEntityIds.push_back(project.addEntity(g));
                 ++result.entitiesImported;
@@ -3417,17 +3660,26 @@ Result<VectorImportResult> importDwg(Project& project,
             case DWG_TYPE_INSERT: {
                 const Dwg_Entity_INSERT* ins = ent->tio.INSERT;
                 if (ins == nullptr) { pushUnsupported(); break; }
+                const ExtrusionKind insKind =
+                    classifyExtrusion(ins->extrusion.x, ins->extrusion.y, ins->extrusion.z);
+                if (insKind == ExtrusionKind::Tilted) {
+                    result.diagnostics.push_back(
+                        makeTiltedExtrusionDiagnostic("DWG INSERT", layerName));
+                    break;
+                }
+                const bool insMirror = insKind == ExtrusionKind::Mirrored;
                 GeometricPrimitiveEntity g;
                 g.base.layer = ensureLayer(project, layerName, fallbackLayer,
                                            EntityType::GeometricPrimitive);
                 g.kind = GeometricPrimitiveKind::Symbol;
-                g.points = {xf.transform(ins->ins_pt.x, ins->ins_pt.y)};
+                g.points = {xf.transform(insMirror ? -ins->ins_pt.x : ins->ins_pt.x, ins->ins_pt.y)};
                 std::string blockName = dwgBlockHeaderName(guard.dwg, ins->block_header);
                 if (blockName.empty() && ins->block_name != nullptr) {
                     blockName = std::string(ins->block_name);
                 }
                 g.styleName = blockName.empty() ? std::string("SYMBOL") : blockName;
-                g.rotationDeg = ins->rotation * (180.0 / kPi);
+                g.rotationDeg = insMirror ? 180.0 - ins->rotation * (180.0 / kPi)
+                                          : ins->rotation * (180.0 / kPi);
                 g.color = color;
                 result.createdEntityIds.push_back(project.addEntity(g));
                 ++result.entitiesImported;
@@ -3720,12 +3972,35 @@ Status exportDwg(const Project& project,
     std::filesystem::path tmpPath = filePath;
     tmpPath += ".tmp." + std::to_string(tmpId) + ".dwg";
 
-    const int writeErr = dwg_write_file(tmpPath.string().c_str(), dwg);
+    DwgIoPath ioPath;
+    {
+        std::string prepErr;
+        if (!ioPath.prepareWrite(filePath, tmpPath, prepErr)) {
+            return Status::failure(ErrorCode::IoError,
+                                   "Failed to write binary DWG file '" +
+                                       utf8::pathToUtf8(filePath) + "': " + prepErr);
+        }
+    }
+    const std::string writePath = ioPath.usable().string();
+    const int writeErr = dwg_write_file(writePath.c_str(), dwg);
     if (writeErr >= DWG_ERR_CRITICAL) {
         std::filesystem::remove(tmpPath, ec);
         return Status::failure(ErrorCode::IoError,
                                "Failed to write binary DWG file '" + utf8::pathToUtf8(filePath) +
                                    "': " + formatDwgReadErrorSummary(writeErr));
+    }
+    if (ioPath.needsCopy()) {
+        // The scratch file has an ASCII name; bring it next to the destination (the final
+        // rename below stays atomic) via the wide-character filesystem API.
+        std::error_code copyEc;
+        std::filesystem::copy_file(ioPath.usable(), tmpPath,
+                                   std::filesystem::copy_options::overwrite_existing, copyEc);
+        if (copyEc) {
+            std::filesystem::remove(tmpPath, ec);
+            return Status::failure(ErrorCode::IoError,
+                                   "Failed to write binary DWG file '" +
+                                       utf8::pathToUtf8(filePath) + "': " + copyEc.message());
+        }
     }
 
     std::string replaceErr;
@@ -4232,6 +4507,25 @@ public:
             int segsCreated = 0;
             std::size_t segsAttempted = 0;
             const std::size_t segCount = isClosed ? pts.size() : (pts.size() - 1);
+
+            // All-or-nothing per source line: a multi-segment line that only partly converts
+            // is rolled back (pipes, junctions and any split of existing pipes) so the source
+            // line stays intact and re-running does not duplicate the converted part.
+            std::size_t convertibleSegs = 0;
+            for (std::size_t i = 0; i < segCount; ++i) {
+                const Point2D& a = pts[i];
+                const Point2D& c = pts[(i + 1) % pts.size()];
+                if (std::hypot(c.x - a.x, c.y - a.y) >= 1e-9) {
+                    ++convertibleSegs;
+                }
+            }
+            std::map<EntityId, EntityVariant> entitiesBackup;
+            EntityId nextUidBackup = project.nextEntityUid;
+            const bool needRollback = convertibleSegs > 1;
+            if (needRollback) {
+                entitiesBackup = project.entities;
+            }
+            const std::size_t createdBefore = result.createdEntityIds.size();
             for (std::size_t i = 0; i < segCount; ++i) {
                 const Point2D& p0 = pts[i];
                 const Point2D& p1 = pts[(i + 1) % pts.size()];
@@ -4263,16 +4557,22 @@ public:
                 project.entities.erase(geomId);
                 ++result.convertedCount;
             } else {
-                // Nothing converted, or only part of the line: keep the source geometry so the
-                // user does not lose the segments that failed.
+                // Nothing converted, or only part of the line: keep the source geometry and undo
+                // the partial result.
                 if (segsCreated > 0) {
+                    if (needRollback) {
+                        project.entities = std::move(entitiesBackup);
+                        project.nextEntityUid = nextUidBackup;
+                        result.createdEntityIds.resize(createdBefore);
+                    }
                     Diagnostic d;
                     d.severity = DiagnosticSeverity::Warning;
                     d.code = ErrorCode::InvalidArgument;
                     d.ruleId = "CONVERT-LINE-PIPE";
                     d.message = "Only " + std::to_string(segsCreated) + " of " +
                                 std::to_string(segsAttempted) +
-                                " segments could be converted; the source line was kept.";
+                                " segments could be converted; the line was left unchanged "
+                                "(all-or-nothing per source line).";
                     d.entityId = geomId;
                     result.diagnostics.push_back(std::move(d));
                 }

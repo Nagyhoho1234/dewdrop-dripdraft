@@ -1,11 +1,27 @@
+#include <cmath>
 #include <filesystem>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <system_error>
 #include <vector>
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QDialog>
 #include <QIcon>
+#include <QImage>
+#include <QInputDialog>
+#include <QKeyEvent>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QPixmap>
+#include <QPushButton>
+#include <QSettings>
 #include <QSplashScreen>
+#include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest/QtTest>
 
 #include "catalog_editor_window.hpp"
@@ -14,6 +30,8 @@
 #include "fittings_bom_dialogs.hpp"
 #include "import_repair_dialogs.hpp"
 #include "plot_dialogs.hpp"
+#include "drawing_dialogs.hpp"
+#include "settings_sheet_dialog.hpp"
 #include "irrigation/contracts/bom_costing.hpp"
 #include "irrigation/contracts/cad_editing.hpp"
 #include "irrigation/contracts/cad_import_export.hpp"
@@ -50,6 +68,127 @@ struct ReadOnlyCleanup {
         }
     }
 };
+
+// Answers modal dialogs (QMessageBox / QDialog::exec) opened by the code under
+// test. The handler returns true once it has dealt with the widget.
+class ModalResponder : public QObject {
+public:
+    explicit ModalResponder(std::function<bool(QWidget*)> handler)
+        : handler_(std::move(handler)) {
+        connect(&timer_, &QTimer::timeout, this, [this]() {
+            if (QWidget* w = QApplication::activeModalWidget()) {
+                if (w != last_ && handler_(w)) {
+                    last_ = w;
+                    ++handled;
+                }
+            } else {
+                last_ = nullptr;
+            }
+        });
+        timer_.start(10);
+    }
+    int handled = 0;
+
+private:
+    std::function<bool(QWidget*)> handler_;
+    QTimer timer_;
+    QWidget* last_ = nullptr;
+};
+
+bool clickMessageBoxButton(QWidget* w, QMessageBox::StandardButton which) {
+    auto* box = qobject_cast<QMessageBox*>(w);
+    if (!box || !box->button(which)) {
+        return false;
+    }
+    box->button(which)->click();
+    return true;
+}
+
+// Restores a QSettings key the test may overwrite (tests share the real
+// application settings store).
+struct SettingsKeyRestorer {
+    QString key;
+    QVariant value;
+    bool existed = false;
+    explicit SettingsKeyRestorer(QString k) : key(std::move(k)) {
+        QSettings s(QStringLiteral("IrrigationApp"), QStringLiteral("IrrigationApp"));
+        existed = s.contains(key);
+        value = s.value(key);
+    }
+    ~SettingsKeyRestorer() {
+        QSettings s(QStringLiteral("IrrigationApp"), QStringLiteral("IrrigationApp"));
+        if (existed) {
+            s.setValue(key, value);
+        } else {
+            s.remove(key);
+        }
+    }
+};
+
+// Project service that throws from open / save (simulates a core bug,
+// std::bad_alloc or a filesystem exception).
+class ThrowingProjectService : public irrigation::core::IProjectService {
+public:
+    ThrowingProjectService() : inner_(irrigation::core::createProjectService()) {}
+
+    irrigation::core::Status newProject(irrigation::core::UnitPreset p,
+                                        irrigation::core::DesignSize s) override {
+        return inner_->newProject(p, s);
+    }
+    irrigation::core::Status openProject(const std::filesystem::path&,
+                                         const irrigation::core::LoadOptions&) override {
+        throw std::runtime_error("simulated open failure");
+    }
+    irrigation::core::Status saveProject(const irrigation::core::SaveOptions&) override {
+        throw std::runtime_error("simulated save failure");
+    }
+    irrigation::core::Status saveProjectAs(const std::filesystem::path&,
+                                           const irrigation::core::SaveOptions&) override {
+        throw std::filesystem::filesystem_error(
+            "simulated save failure", std::make_error_code(std::errc::io_error));
+    }
+    irrigation::core::Status setUnitPreset(irrigation::core::UnitPreset p) override {
+        return inner_->setUnitPreset(p);
+    }
+    irrigation::core::ValidationReport validateCurrentProject() const override {
+        return inner_->validateCurrentProject();
+    }
+    irrigation::core::Result<irrigation::core::BackupResult> triggerAutoBackup() const override {
+        return inner_->triggerAutoBackup();
+    }
+    const irrigation::core::Project& currentProject() const override {
+        return inner_->currentProject();
+    }
+    irrigation::core::ProjectSessionState sessionState() const override {
+        return inner_->sessionState();
+    }
+    void markDirty() override { inner_->markDirty(); }
+    irrigation::core::Status applyMutation(
+        const std::string& label,
+        const std::function<irrigation::core::Status(irrigation::core::Project&)>& m) override {
+        return inner_->applyMutation(label, m);
+    }
+    bool canUndo() const override { return inner_->canUndo(); }
+    bool canRedo() const override { return inner_->canRedo(); }
+    irrigation::core::Status undo() override { return inner_->undo(); }
+    irrigation::core::Status redo() override { return inner_->redo(); }
+    irrigation::core::Status undelete() override { return inner_->undelete(); }
+    std::string undoLabel() const override { return inner_->undoLabel(); }
+    std::string redoLabel() const override { return inner_->redoLabel(); }
+
+private:
+    std::unique_ptr<irrigation::core::IProjectService> inner_;
+};
+
+irrigation::core::IProjectService& mutableService(irrigation::ui::MainWindow& w) {
+    return const_cast<irrigation::core::IProjectService&>(w.projectService());
+}
+
+bool writeSolidPng(const QString& path, const QColor& color) {
+    QImage img(32, 32, QImage::Format_ARGB32);
+    img.fill(color);
+    return img.save(path, "PNG");
+}
 
 }  // namespace
 
@@ -977,6 +1116,543 @@ private slots:
 
         irrigation::ui::UserToolsDialog utDlg({}, &window);
         QVERIFY(utDlg.tools().empty());
+    }
+
+    // ---------------------------------------------------------------------
+    // WP8 data-loss / safety regressions
+    // ---------------------------------------------------------------------
+
+    void saveDoesNotLeaveHiddenUndoEntry() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        irrigation::ui::MainWindow window;
+        QVERIFY(!window.projectService().canUndo());
+        QVERIFY(window.saveProjectToFile(tempDir.filePath(QStringLiteral("hidden_undo.irrproj"))));
+        QVERIFY(!window.projectService().sessionState().dirty);
+        // Saving must not push an "Update Persisted UI Settings" step.
+        QVERIFY2(!window.projectService().canUndo(),
+                 window.projectService().undoLabel().c_str());
+    }
+
+    void perProjectSettingsChangeMarksDirtyAndIsUndoable() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString path = tempDir.filePath(QStringLiteral("settings_dirty.irrproj"));
+        irrigation::ui::MainWindow window;
+        QVERIFY(window.saveProjectToFile(path));
+        QVERIFY(!window.projectService().sessionState().dirty);
+
+        const bool originalCombine = window.labelSettings().combinePipeLabels;
+        irrigation::core::LabelSettings ls = window.labelSettings();
+        ls.combinePipeLabels = !originalCombine;
+        window.setLabelSettings(ls);
+        QVERIFY(window.projectService().sessionState().dirty);
+        QCOMPARE(QString::fromStdString(window.projectService().undoLabel()),
+                 QStringLiteral("Change Label Settings"));
+
+        // Undo restores the in-memory settings and the clean state.
+        window.undoAction()->trigger();
+        QCOMPARE(window.labelSettings().combinePipeLabels, originalCombine);
+        QVERIFY(!window.projectService().sessionState().dirty);
+        window.redoAction()->trigger();
+        QCOMPARE(window.labelSettings().combinePipeLabels, !originalCombine);
+
+        // Each per-project setting marks the project dirty.
+        QVERIFY(window.saveCurrentProject());
+        QVERIFY(!window.projectService().sessionState().dirty);
+        auto co = window.costingReportOptions();
+        co.includePumps = !co.includePumps;
+        window.setCostingReportOptions(co);
+        QVERIFY(window.projectService().sessionState().dirty);
+        QVERIFY(window.saveCurrentProject());
+        auto ie = window.importExportSettings();
+        ie.defaultLayer = "WP8_LAYER";
+        window.setImportExportSettings(ie);
+        QVERIFY(window.projectService().sessionState().dirty);
+        QVERIFY(window.saveCurrentProject());
+        QVERIFY(!window.projectService().sessionState().dirty);
+
+        irrigation::ui::MainWindow reader;
+        QVERIFY(reader.openProjectFile(path));
+        QCOMPARE(reader.labelSettings().combinePipeLabels, !originalCombine);
+        QCOMPARE(QString::fromStdString(reader.importExportSettings().defaultLayer),
+                 QStringLiteral("WP8_LAYER"));
+        QVERIFY(!reader.projectService().sessionState().dirty);
+        QVERIFY(!reader.projectService().canUndo());
+    }
+
+    void closeAsksDirtyCatalogEditorFirst() {
+        irrigation::ui::MainWindow window;
+        window.show();
+        auto* editor = window.openCatalogEditor();
+        QVERIFY(editor != nullptr);
+        QVERIFY(editor->seedReferenceCatalog());
+        QVERIFY(editor->catalogSession().isDirty());
+
+        {
+            ModalResponder cancel([](QWidget* w) {
+                return clickMessageBoxButton(w, QMessageBox::Cancel);
+            });
+            QVERIFY(!window.close());
+            QCOMPARE(cancel.handled, 1);
+            QVERIFY(window.isVisible());
+            QVERIFY(editor->isVisible());
+        }
+        {
+            ModalResponder discard([](QWidget* w) {
+                return clickMessageBoxButton(w, QMessageBox::Discard);
+            });
+            QVERIFY(window.close());
+            QCOMPARE(discard.handled, 1);
+        }
+    }
+
+    void newAndOpenResetViewportState() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString path = tempDir.filePath(QStringLiteral("reset_state.irrproj"));
+        irrigation::ui::MainWindow window;
+        auto* vp = window.planViewport();
+        QVERIFY(window.saveProjectToFile(path));
+
+        auto armViewport = [&]() {
+            const auto rect = vp->commitRectangle2Point({0.0, 0.0}, {2.0, 2.0});
+            QVERIFY(rect != irrigation::core::kInvalidEntityId);
+            vp->selectEntities({rect});
+            vp->setActiveTool(irrigation::ui::PlanTool::Polyline);
+            QVERIFY(vp->submitDirectEntry(QStringLiteral("5,5")));
+            QVERIFY(vp->submitDirectEntry(QStringLiteral("8,5")));
+            vp->setConnectivityMarks({{1.0, 1.0}});
+        };
+        auto verifyReset = [&]() {
+            QCOMPARE(vp->activeTool(), irrigation::ui::PlanTool::Select);
+            QVERIFY(vp->selectedEntityIds().empty());
+            QVERIFY(vp->connectivityMarks().empty());
+            // A pending draft must not be committed into the new project.
+            const auto before = window.projectService().currentProject().entities.size();
+            QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(vp, &enter);
+            QCOMPARE(window.projectService().currentProject().entities.size(), before);
+        };
+
+        armViewport();
+        QVERIFY(window.newProjectAction());
+        verifyReset();
+
+        armViewport();
+        QVERIFY(window.openProjectFile(path));
+        verifyReset();
+    }
+
+    void placeTapeValidatesPrototype() {
+        irrigation::ui::MainWindow window;
+        auto* vp = window.planViewport();
+        const auto rect = vp->commitRectangle2Point({0.0, 0.0}, {2.0, 2.0});
+        QVERIFY(rect != irrigation::core::kInvalidEntityId);
+
+        irrigation::core::TapeEntity tape;
+        tape.vertices = {{0.0, 10.0}, {10.0, 10.0}};
+        tape.catalogTapeId = "NOT-IN-CATALOG";
+        QCOMPARE(vp->placeTape(tape), irrigation::core::kInvalidEntityId);
+
+        // A stale uid in the prototype must never overwrite an existing entity.
+        tape.catalogTapeId.clear();
+        tape.base.uid = rect;
+        tape.startNodeId = 999999;  // node of another project
+        const auto id = vp->placeTape(tape);
+        QVERIFY(id != irrigation::core::kInvalidEntityId);
+        QVERIFY(id != rect);
+        const auto& proj = window.projectService().currentProject();
+        QVERIFY(std::holds_alternative<irrigation::core::GeometricPrimitiveEntity>(
+            *proj.findEntity(rect)));
+        const auto* placed = std::get_if<irrigation::core::TapeEntity>(proj.findEntity(id));
+        QVERIFY(placed != nullptr);
+        QCOMPARE(placed->startNodeId, irrigation::core::kInvalidEntityId);
+    }
+
+    void exceptionsFromCoreBecomeErrors() {
+        irrigation::ui::MainWindow window(std::make_unique<ThrowingProjectService>());
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        QVERIFY(!window.openProjectFile(tempDir.filePath(QStringLiteral("x.irrproj"))));
+        QVERIFY2(window.lastError().contains(QStringLiteral("simulated open failure")),
+                 qPrintable(window.lastError()));
+        QVERIFY(!window.saveProjectToFile(tempDir.filePath(QStringLiteral("y.irrproj"))));
+        QVERIFY2(window.lastError().contains(QStringLiteral("simulated save failure")),
+                 qPrintable(window.lastError()));
+
+        // A throwing mutator (from any widget) is rolled back, not fatal.
+        auto* vp = window.planViewport();
+        QVERIFY(vp->commitRectangle2Point({0.0, 0.0}, {1.0, 1.0}) !=
+                irrigation::core::kInvalidEntityId);
+        const irrigation::core::Project before = window.projectService().currentProject();
+        const auto undoBefore = window.projectService().undoLabel();
+        const auto st = mutableService(window).applyMutation(
+            "Explode", [](irrigation::core::Project& p) -> irrigation::core::Status {
+                p.entities.clear();
+                throw std::runtime_error("boom");
+            });
+        QVERIFY(!st.ok());
+        QVERIFY(QString::fromStdString(st.message).contains(QStringLiteral("boom")));
+        QVERIFY(window.projectService().currentProject() == before);
+        QCOMPARE(window.projectService().undoLabel(), undoBefore);
+    }
+
+    void openRecentAsksToSaveFirst() {
+        SettingsKeyRestorer restore(QStringLiteral("RecentFiles"));
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString other = tempDir.filePath(QStringLiteral("recent_other.irrproj"));
+        {
+            irrigation::ui::MainWindow writer;
+            QVERIFY(writer.saveProjectToFile(other));
+        }
+        irrigation::ui::MainWindow window;
+        auto* vp = window.planViewport();
+        QVERIFY(vp->commitRectangle2Point({0.0, 0.0}, {1.0, 1.0}) !=
+                irrigation::core::kInvalidEntityId);
+        QVERIFY(window.projectService().sessionState().dirty);
+
+        {
+            ModalResponder cancel([](QWidget* w) {
+                return clickMessageBoxButton(w, QMessageBox::Cancel);
+            });
+            QVERIFY(!window.openRecentProject(other));
+            QCOMPARE(cancel.handled, 1);
+            QCOMPARE(window.projectService().currentProject().entities.size(), std::size_t{1});
+        }
+        {
+            ModalResponder discard([](QWidget* w) {
+                return clickMessageBoxButton(w, QMessageBox::Discard);
+            });
+            QVERIFY(window.openRecentProject(other));
+            QVERIFY(window.projectService().currentProject().entities.empty());
+        }
+        // Successful opens are recorded, most recent first.
+        const QStringList recent = irrigation::ui::MainWindow::recentFiles();
+        QVERIFY(!recent.isEmpty());
+        QCOMPARE(QFileInfo(recent.front()).fileName(), QStringLiteral("recent_other.irrproj"));
+    }
+
+    void settingsSheetMergesLayersAndRenamesThroughCore() {
+        const QStringList uiKeys = {
+            QStringLiteral("fullCrosshairs"), QStringLiteral("showSnapAperture"),
+            QStringLiteral("showSnapPreview"), QStringLiteral("showScrollBars"),
+            QStringLiteral("multiselect"), QStringLiteral("zoomFactor"),
+            QStringLiteral("hydraulicObjectInfo"), QStringLiteral("debugObjectInfo")};
+        std::vector<std::unique_ptr<SettingsKeyRestorer>> restorers;
+        for (const auto& k : uiKeys) {
+            restorers.push_back(std::make_unique<SettingsKeyRestorer>(
+                QStringLiteral("SettingsSheetUiDefaults/") + k));
+        }
+
+        irrigation::ui::MainWindow window;
+        auto& svc = mutableService(window);
+        QVERIFY(svc.applyMutation("Add layer", [](irrigation::core::Project& p) {
+            irrigation::core::Layer l;
+            l.name = "USER_A";
+            l.lineWidth = 0.25;
+            l.color = {10, 20, 30, 128};
+            l.unknown.extraJson = R"({"vendorKey":"keep"})";
+            p.layers.push_back(l);
+            return irrigation::core::Status::success();
+        }).ok());
+        auto* vp = window.planViewport();
+        const auto rect = vp->commitRectangle2Point({0.0, 0.0}, {1.0, 1.0});
+        QVERIFY(svc.applyMutation("Move to layer", [rect](irrigation::core::Project& p) {
+            irrigation::core::getEntityBaseMutable(*p.findEntityMutable(rect)).layer = "USER_A";
+            return irrigation::core::Status::success();
+        }).ok());
+
+        bool edited = false;
+        ModalResponder respond([&](QWidget* w) {
+            auto* dlg = qobject_cast<irrigation::ui::SettingsSheetDialog*>(w);
+            if (!dlg) return false;
+            auto* table = dlg->findChild<QTableWidget*>(QStringLiteral("settingsLayersTable"));
+            if (table) {
+                for (int r = 0; r < table->rowCount(); ++r) {
+                    if (table->item(r, 0) && table->item(r, 0)->text() == QStringLiteral("USER_A")) {
+                        table->item(r, 0)->setText(QStringLiteral("USER_B"));
+                        edited = true;
+                    }
+                }
+            }
+            auto* ok = dlg->findChild<QPushButton*>(QStringLiteral("settingsOkButton"));
+            if (!ok) return false;
+            ok->click();
+            return true;
+        });
+        auto* act = window.findChild<QAction*>(QStringLiteral("actionSettingsClient"));
+        QVERIFY(act != nullptr);
+        act->trigger();
+        QVERIFY(edited);
+
+        const auto& proj = window.projectService().currentProject();
+        const irrigation::core::Layer* layerB = nullptr;
+        for (const auto& l : proj.layers) {
+            QVERIFY(l.name != "USER_A");
+            if (l.name == "USER_B") layerB = &l;
+        }
+        QVERIFY(layerB != nullptr);
+        QCOMPARE(layerB->lineWidth, 0.25);
+        QCOMPARE(int(layerB->color.a), 128);
+        QCOMPARE(layerB->unknown.extraJson, std::string(R"({"vendorKey":"keep"})"));
+        QCOMPARE(irrigation::core::getEntityBase(*proj.findEntity(rect)).layer,
+                 std::string("USER_B"));
+
+        // UI preferences are written where the Settings sheet reads them.
+        QSettings s(QStringLiteral("IrrigationApp"), QStringLiteral("IrrigationApp"));
+        QVERIFY(s.contains(QStringLiteral("SettingsSheetUiDefaults/zoomFactor")));
+    }
+
+    void radialCopyRotatesAboutSelectionCentre() {
+        irrigation::ui::MainWindow window;
+        auto* vp = window.planViewport();
+        const auto rect = vp->commitRectangle2Point({9.0, -1.0}, {11.0, 1.0});
+        QVERIFY(rect != irrigation::core::kInvalidEntityId);
+        vp->selectEntities({rect});
+
+        QString centrePrompt;
+        ModalResponder respond([&](QWidget* w) {
+            if (auto* in = qobject_cast<QInputDialog*>(w)) {
+                centrePrompt = in->textValue();
+                in->accept();
+                return true;
+            }
+            if (auto* dlg = qobject_cast<irrigation::ui::RadialCopyDialog*>(w)) {
+                dlg->accept();
+                return true;
+            }
+            return false;
+        });
+        window.findChild<QAction*>(QStringLiteral("actionModifyCopyRadial"))->trigger();
+        QCOMPARE(respond.handled, 2);
+        QVERIFY2(centrePrompt.startsWith(QStringLiteral("10.000,0.000")), qPrintable(centrePrompt));
+
+        // Every copy is a rotation of the square about (10,0): its centre stays there.
+        const auto& proj = window.projectService().currentProject();
+        QVERIFY(proj.entities.size() > 1);
+        for (const auto& [id, ent] : proj.entities) {
+            const auto b = irrigation::ui::PlanViewportWidget::entityWorldBounds(proj, ent);
+            QVERIFY(b.valid);
+            QVERIFY2(std::abs(b.center().x - 10.0) < 1e-6 && std::abs(b.center().y) < 1e-6,
+                     qPrintable(QStringLiteral("copy %1 centre %2,%3")
+                                    .arg(static_cast<qulonglong>(id))
+                                    .arg(b.center().x)
+                                    .arg(b.center().y)));
+        }
+    }
+
+    void hydraulicResultsInvalidatedByNetworkEdits() {
+        irrigation::ui::MainWindow window;
+        auto* vp = window.planViewport();
+        window.findChild<QAction*>(QStringLiteral("actionToolsSeedCatalog"))->trigger();
+
+        irrigation::core::WaterSupplyEntity ws;
+        ws.position = {0.0, 0.0};
+        ws.headM = 30.0;
+        ws.staticHeadM = 30.0;
+        ws.maxFlowLs = 1.0;
+        QVERIFY(vp->placeWaterSupply(ws));
+        irrigation::core::PipeEntity pipeProto;
+        pipeProto.computerSized = true;
+        QVERIFY(vp->placePipeSegment({0.0, 0.0}, {20.0, 0.0}, pipeProto) !=
+                irrigation::core::kInvalidEntityId);
+        irrigation::core::OutletEntity out;
+        out.position = {20.0, 0.0};
+        out.catalogOutletId = "OUT-LAWN-POPUP";
+        out.linkedNozzleId = "NZ-16-9";
+        out.targetPressureM = 21.0;
+        out.arcDeg = 360.0;
+        QVERIFY(vp->placeOutlet(out) != irrigation::core::kInvalidEntityId);
+        irrigation::core::ControlValveEntity cv;
+        cv.position = {10.0, 0.0};
+        cv.catalogValveId = "VLV-20-EL";
+        cv.downstreamPipeType = irrigation::core::ZonePipeType::Z;
+        cv.zoneName = "Zone 1";
+        cv.runTime = {1, 0};
+        QVERIFY(vp->placeControlValve(cv));
+
+        QVERIFY(window.runHydraulicDesign({}));
+        QVERIFY(window.lastDesignReport().has_value());
+
+        // Non-hydraulic edits keep the results.
+        QVERIFY(vp->commitRectangle2Point({50.0, 50.0}, {52.0, 52.0}) !=
+                irrigation::core::kInvalidEntityId);
+        auto ls = window.labelSettings();
+        ls.moveToleranceM += 1.0;
+        window.setLabelSettings(ls);
+        QVERIFY(window.lastDesignReport().has_value());
+
+        // Editing the network makes them stale.
+        irrigation::core::OutletEntity out2 = out;
+        out2.position = {20.0, 5.0};
+        QVERIFY(vp->placeOutlet(out2) != irrigation::core::kInvalidEntityId);
+        QVERIFY(!window.lastDesignReport().has_value());
+        QVERIFY(vp->zeroFlowPipeIds().empty());
+    }
+
+    void rasterOutsideProjectFolderIsNotLoaded() {
+        QTemporaryDir projectDir;
+        QTemporaryDir otherDir;
+        QVERIFY(projectDir.isValid() && otherDir.isValid());
+        const QString insidePng = projectDir.filePath(QStringLiteral("inside.png"));
+        const QString outsidePng = otherDir.filePath(QStringLiteral("outside.png"));
+        QVERIFY(writeSolidPng(insidePng, Qt::blue));
+        QVERIFY(writeSolidPng(outsidePng, Qt::red));
+
+        irrigation::ui::MainWindow window;
+        QVERIFY(window.saveProjectToFile(projectDir.filePath(QStringLiteral("raster.irrproj"))));
+        // TEST-NET-1 address: never contacted because the path stays untrusted.
+        const QString unc = QStringLiteral("\\\\192.0.2.1\\share\\leak.png");
+        QVERIFY(mutableService(window).applyMutation("Add rasters", [&](irrigation::core::Project& p) {
+            auto add = [&](const QString& path, irrigation::core::Point2D origin, double rot) {
+                irrigation::core::RasterImageEntity r;
+                r.filePath = path.toUtf8().toStdString();
+                r.origin = origin;
+                r.widthM = 10.0;
+                r.heightM = 4.0;
+                r.rotationDeg = rot;
+                p.addEntity(r);
+            };
+            add(outsidePng, {0.0, 0.0}, 0.0);
+            add(unc, {0.0, 20.0}, 0.0);
+            // Inside the project folder, rotated 90 deg about its origin as
+            // core does: footprint x in [36,40], y in [0,10].
+            add(insidePng, {40.0, 0.0}, 90.0);
+            return irrigation::core::Status::success();
+        }).ok());
+
+        auto* vp = window.planViewport();
+        const QStringList untrusted = vp->untrustedRasterPaths();
+        QCOMPARE(untrusted.size(), 2);
+        QVERIFY(untrusted.contains(QDir::cleanPath(outsidePng)));
+        QVERIFY(std::any_of(untrusted.begin(), untrusted.end(), [](const QString& p) {
+            return p.startsWith(QStringLiteral("//192.0.2.1/"));
+        }));
+        QVERIFY(vp->isRasterPathTrusted(QDir::cleanPath(insidePng)));
+
+        window.resize(900, 700);
+        window.show();
+        vp->setGridEnabled(false);
+        irrigation::core::BoundingBox2D view;
+        view.expand(irrigation::core::Point2D{-5.0, -5.0});
+        view.expand(irrigation::core::Point2D{45.0, 30.0});
+        vp->zoomToBounds(view, 0.0);
+        QApplication::processEvents();
+
+        auto colourAt = [&](irrigation::core::Point2D world) {
+            const QImage img = vp->grab().toImage();
+            const QPointF px = vp->worldToScreen(world);
+            return img.pixelColor(static_cast<int>(px.x()), static_cast<int>(px.y()));
+        };
+        QVERIFY(colourAt({5.0, 2.5}) != QColor(Qt::red));
+        // Rotated about its origin: the image covers (38, 5).
+        QCOMPARE(colourAt({38.0, 5.0}), QColor(Qt::blue));
+
+        vp->approveRasterPaths({outsidePng});
+        QCOMPARE(colourAt({5.0, 2.5}), QColor(Qt::red));
+        QVERIFY(!vp->untrustedRasterPaths().contains(QDir::cleanPath(outsidePng)));
+
+        // A new project forgets approvals.
+        QVERIFY(window.newProjectAction());
+        QVERIFY(!vp->isRasterPathTrusted(QDir::cleanPath(outsidePng)));
+    }
+
+    void dimensionLabelsUseProjectUnitsAndSettings() {
+        irrigation::ui::MainWindow window;
+        QVERIFY(window.newProjectAction(irrigation::core::UnitPreset::US));
+        auto* vp = window.planViewport();
+        vp->setRunningSnaps({});
+        auto lastDimensionText = [&]() {
+            std::string text;
+            irrigation::core::EntityId best = 0;
+            for (const auto& [id, ent] : window.projectService().currentProject().entities) {
+                if (const auto* g = std::get_if<irrigation::core::GeometricPrimitiveEntity>(&ent)) {
+                    if (g->kind == irrigation::core::GeometricPrimitiveKind::Dimension && id > best) {
+                        best = id;
+                        text = g->text;
+                    }
+                }
+            }
+            return QString::fromUtf8(text);
+        };
+        vp->setActiveTool(irrigation::ui::PlanTool::DimensionLinear);
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("0,0")));
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("10,0")));
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("10,5")));
+        QVERIFY2(lastDimensionText().startsWith(QStringLiteral("10.00 ")),
+                 qPrintable(lastDimensionText()));
+
+        irrigation::ui::PlanViewportWidget::DimensionStyle style;
+        style.textPrefix = QStringLiteral("L=");
+        vp->setDimensionStyle(style);
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("0,0")));
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("0,20")));
+        QVERIFY(vp->submitDirectEntry(QStringLiteral("5,20")));
+        QVERIFY2(lastDimensionText().startsWith(QStringLiteral("L=20.00 ")),
+                 qPrintable(lastDimensionText()));
+    }
+
+    void doubleClickDoesNotDuplicateAndEscapeCancelsBoxSelect() {
+        irrigation::ui::MainWindow window;
+        window.resize(900, 700);
+        window.show();
+        QApplication::processEvents();
+        auto* vp = window.planViewport();
+        vp->setRunningSnaps({});
+        vp->setActiveTool(irrigation::ui::PlanTool::Point);
+        const QPointF pos(200.0, 200.0);
+        const auto before = window.projectService().currentProject().entities.size();
+        auto send = [&](QEvent::Type t, Qt::MouseButtons buttons) {
+            QMouseEvent ev(t, pos, vp->mapToGlobal(pos), Qt::LeftButton, buttons, Qt::NoModifier);
+            QApplication::sendEvent(vp, &ev);
+        };
+        send(QEvent::MouseButtonPress, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, Qt::NoButton);
+        send(QEvent::MouseButtonDblClick, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, Qt::NoButton);
+        QCOMPARE(window.projectService().currentProject().entities.size(), before + 1);
+
+        // Escape during a box drag cancels it: nothing gets selected.
+        vp->setActiveTool(irrigation::ui::PlanTool::Select);
+        vp->clearSelection();
+        const QPointF a = pos + QPointF(-40.0, -40.0);
+        const QPointF b = pos + QPointF(40.0, 40.0);
+        QMouseEvent press(QEvent::MouseButtonPress, a, vp->mapToGlobal(a), Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(vp, &press);
+        QMouseEvent move(QEvent::MouseMove, b, vp->mapToGlobal(b), Qt::NoButton,
+                         Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(vp, &move);
+        QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(vp, &esc);
+        QMouseEvent release(QEvent::MouseButtonRelease, b, vp->mapToGlobal(b), Qt::LeftButton,
+                            Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(vp, &release);
+        QVERIFY(vp->selectedEntityIds().empty());
+    }
+
+    void zoomSelectedHandlesPipes() {
+        irrigation::ui::MainWindow window;
+        auto* vp = window.planViewport();
+        window.findChild<QAction*>(QStringLiteral("actionToolsSeedCatalog"))->trigger();
+        irrigation::core::PipeEntity proto;
+        const auto pipe = vp->placePipeSegment({500.0, 500.0}, {530.0, 500.0}, proto);
+        QVERIFY(pipe != irrigation::core::kInvalidEntityId);
+        irrigation::core::BoundingBox2D far;
+        far.expand(irrigation::core::Point2D{-100.0, -100.0});
+        far.expand(irrigation::core::Point2D{-90.0, -90.0});
+        vp->zoomToBounds(far);
+        vp->selectEntities({pipe});
+        const auto sel = vp->selectionWorldBounds();
+        QVERIFY(sel.valid);
+        QCOMPARE(sel.min.x, 500.0);
+        QCOMPARE(sel.max.x, 530.0);
+        vp->zoomSelected();
+        const auto view = vp->currentViewBounds();
+        QVERIFY(view.contains({500.0, 500.0}) && view.contains({530.0, 500.0}));
     }
 };
 

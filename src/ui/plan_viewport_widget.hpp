@@ -15,6 +15,7 @@
 #include <QPointF>
 #include <QRectF>
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 
 #include "irrigation/contracts/cad_editing.hpp"
@@ -107,6 +108,26 @@ class PlanViewportWidget : public QWidget {
     Q_OBJECT
 
 public:
+    // Draw > Dimension > Settings values applied to newly drawn dimensions.
+    struct DimensionStyle {
+        QString layer;          // empty = current drawing layer
+        QString textPrefix;
+        QString textSuffix;
+        bool textOverwrite = false;
+        QString textOverwriteValue;
+
+        bool operator==(const DimensionStyle& other) const = default;
+    };
+
+    // Draw > Dimension > Leader / Datum Settings values.
+    struct LeaderDatumStyle {
+        enum class DatumMode { X, Y, XY };
+        DatumMode datumMode = DatumMode::XY;
+        QString leaderText;     // empty = use the pending text
+
+        bool operator==(const LeaderDatumStyle& other) const = default;
+    };
+
     explicit PlanViewportWidget(irrigation::core::IProjectService* projectService,
                                 QWidget* parent = nullptr);
     ~PlanViewportWidget() override = default;
@@ -153,6 +174,34 @@ public:
 
     void refreshFromProject();
     [[nodiscard]] irrigation::core::BoundingBox2D currentViewBounds() const;
+
+    // Drops every piece of per-project interactive state (selection, drafts,
+    // box-select, view history, hydraulic overlays, placement prototypes,
+    // approved raster paths, raster cache) and returns to the Select tool.
+    // User preferences (snaps, grid, ortho, colours) are kept. Call after
+    // New / Open so nothing from the previous project leaks into the next one.
+    void resetForNewProject();
+
+    // World bounds of an entity, resolving pipe / wire node positions through
+    // the project (core computeEntityBounds() returns an invalid box for them).
+    [[nodiscard]] static irrigation::core::BoundingBox2D entityWorldBounds(
+        const irrigation::core::Project& project,
+        const irrigation::core::EntityVariant& entity);
+    [[nodiscard]] irrigation::core::BoundingBox2D selectionWorldBounds() const;
+
+    // Raster image path trust. A raster is only read from disk when its
+    // resolved path lies inside the project folder or the user approved it
+    // (UNC paths would otherwise leak NTLM credentials just by being probed).
+    [[nodiscard]] QString resolvedRasterPath(
+        const irrigation::core::RasterImageEntity& raster) const;
+    [[nodiscard]] bool isRasterPathTrusted(const QString& resolvedPath) const;
+    [[nodiscard]] QStringList untrustedRasterPaths() const;
+    void approveRasterPaths(const QStringList& resolvedPaths);
+
+    void setDimensionStyle(const DimensionStyle& style);
+    [[nodiscard]] const DimensionStyle& dimensionStyle() const;
+    void setLeaderDatumStyle(const LeaderDatumStyle& style);
+    [[nodiscard]] const LeaderDatumStyle& leaderDatumStyle() const;
 
     // Additional helpers used by MainWindow and sibling docks/dialogs.
     void setProjectService(irrigation::core::IProjectService* projectService);
@@ -456,8 +505,10 @@ private:
                                     const irrigation::core::PrintExportOptions& options,
                                     double penScale) const;
 
-    [[nodiscard]] QString resolveRasterImagePath(const irrigation::core::RasterImageEntity& raster) const;
     [[nodiscard]] QImage loadCachedRasterImage(const QString& resolvedPath) const;
+    [[nodiscard]] QString formatDimensionLength(double meters) const;
+    [[nodiscard]] QString decorateDimensionLabel(const QString& measured) const;
+    [[nodiscard]] std::string dimensionLayer(const std::string& fallback) const;
 
     struct CachedRasterImage {
         QImage image;
@@ -468,6 +519,9 @@ private:
     irrigation::core::IProjectService* projectService_ = nullptr;
     QString projectFilePath_;
     mutable QHash<QString, CachedRasterImage> rasterCache_;
+    QStringList approvedRasterPaths_;
+    DimensionStyle dimensionStyle_;
+    LeaderDatumStyle leaderDatumStyle_;
     std::unique_ptr<irrigation::core::ISnapEngine> snapEngine_;
     std::unique_ptr<irrigation::core::ISelectionEngine> selectionEngine_;
     std::unique_ptr<irrigation::core::IGeometryEditor> geometryEditor_;

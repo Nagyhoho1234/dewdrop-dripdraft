@@ -5,8 +5,14 @@
 #include "path_utils.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <exception>
 #include <filesystem>
+#include <functional>
 #include <limits>
+#include <map>
+#include <new>
+#include <utility>
 
 #include <QAction>
 #include <QActionGroup>
@@ -17,6 +23,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDate>
+#include <QDir>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDockWidget>
@@ -96,6 +103,382 @@ QString formatStatusMessage(const irrigation::core::Status& status,
     return fallback;
 }
 
+// Suppresses result invalidation while the design / fitting engines write
+// their own results into the project.
+class ScopedFlag {
+public:
+    explicit ScopedFlag(bool& flag) : flag_(flag), previous_(flag) { flag_ = true; }
+    ~ScopedFlag() { flag_ = previous_; }
+    ScopedFlag(const ScopedFlag&) = delete;
+    ScopedFlag& operator=(const ScopedFlag&) = delete;
+
+private:
+    bool& flag_;
+    bool previous_;
+};
+
+// Applies the Settings sheet's Layers tab to the project without the lossy
+// "replace all layers" of the past: matching layers keep every field the user
+// did not change (unknown data, alpha, exact line width), renames go through
+// the core rename so entities, groups and overrides follow the layer.
+// Rows are matched by index when the row count is unchanged (edits/renames),
+// otherwise by name (added / removed rows; no rename inference).
+irrigation::core::Status mergeSettingsLayers(irrigation::core::Project& project,
+                                             const std::vector<irrigation::core::Layer>& edited,
+                                             const irrigation::core::IGeometryEditor* editor,
+                                             std::vector<std::string>& warnings) {
+    using irrigation::core::Layer;
+    if (edited.empty()) {
+        return irrigation::core::Status::success();
+    }
+    auto mergeFields = [](Layer& target, const Layer& in) {
+        target.show = in.show;
+        target.print = in.print;
+        // The dialog cannot edit alpha (and may report 255): keep the
+        // original alpha unless the RGB colour itself changed.
+        if (in.color.r != target.color.r || in.color.g != target.color.g ||
+            in.color.b != target.color.b) {
+            const auto alpha = target.color.a;
+            target.color = in.color;
+            target.color.a = alpha;
+        }
+        target.lineType = in.lineType;
+        // The dialog shows widths with one decimal; an unchanged display
+        // value must not round the stored width (0.25 -> 0.3).
+        const double shown = std::round(target.lineWidth * 10.0) / 10.0;
+        if (std::abs(in.lineWidth - target.lineWidth) > 1e-9 &&
+            std::abs(in.lineWidth - shown) > 1e-9) {
+            target.lineWidth = in.lineWidth;
+        }
+    };
+    auto findLayer = [&project](const std::string& name) -> Layer* {
+        for (auto& l : project.layers) {
+            if (l.name == name) return &l;
+        }
+        return nullptr;
+    };
+
+    const std::vector<Layer> original = project.layers;
+    if (edited.size() == original.size()) {
+        for (std::size_t i = 0; i < edited.size(); ++i) {
+            std::string name = original[i].name;
+            if (edited[i].name != original[i].name && !edited[i].name.empty()) {
+                if (!editor) {
+                    warnings.push_back("Layer \"" + name + "\" could not be renamed.");
+                } else if (auto st = editor->renameUserLayer(project, name, edited[i].name); st.ok()) {
+                    name = edited[i].name;
+                } else {
+                    warnings.push_back(st.message);
+                }
+            }
+            if (Layer* target = findLayer(name)) {
+                mergeFields(*target, edited[i]);
+            }
+        }
+        return irrigation::core::Status::success();
+    }
+
+    for (const auto& in : edited) {
+        if (Layer* target = findLayer(in.name)) {
+            mergeFields(*target, in);
+        } else if (editor) {
+            Layer fresh = in;
+            fresh.isBuiltIn = false;
+            if (auto st = editor->addUserLayer(project, fresh); !st.ok()) {
+                warnings.push_back(st.message);
+            }
+        }
+    }
+    for (const auto& orig : original) {
+        const bool kept = std::any_of(edited.begin(), edited.end(),
+                                      [&](const Layer& l) { return l.name == orig.name; });
+        if (kept) {
+            continue;
+        }
+        if (!editor) {
+            warnings.push_back("Layer \"" + orig.name + "\" could not be removed.");
+        } else if (auto st = editor->deleteUserLayer(project, orig.name); !st.ok()) {
+            warnings.push_back(st.message);
+        }
+    }
+    return irrigation::core::Status::success();
+}
+
+// Shows warning / error diagnostics of a successful import (skipped rows,
+// clamped values ...) so they are not silently lost.
+void showImportDiagnostics(QWidget* parent,
+                           const QString& title,
+                           const std::vector<irrigation::core::Diagnostic>& diagnostics) {
+    QStringList lines;
+    int hidden = 0;
+    for (const auto& d : diagnostics) {
+        if (d.severity == irrigation::core::DiagnosticSeverity::Info) {
+            continue;
+        }
+        if (lines.size() >= 15) {
+            ++hidden;
+            continue;
+        }
+        lines.push_back(QString::fromUtf8(d.message));
+    }
+    if (lines.isEmpty()) {
+        return;
+    }
+    if (hidden > 0) {
+        lines.push_back(QObject::tr("... and %1 more").arg(hidden));
+    }
+    QMessageBox::warning(parent, title,
+                         QObject::tr("The import completed with warnings:\n\n%1")
+                             .arg(lines.join(QLatin1Char('\n'))));
+}
+
+constexpr int kMaxRecentFiles = 10;
+const QString kRecentFilesKey = QStringLiteral("RecentFiles");
+// Must match the group SettingsSheetDialog::loadSavedUiPreferences() reads.
+const QString kSettingsSheetUiGroup = QStringLiteral("SettingsSheetUiDefaults");
+
+std::string describeException(const std::exception& e) {
+    const char* what = e.what();
+    return (what != nullptr && *what != '\0') ? std::string(what) : std::string("unknown error");
+}
+
+// Runs a core call that returns Status and converts any escaping C++
+// exception into a failed Status (UI -> core entry points must never let an
+// exception unwind through Qt).
+template <typename Fn>
+irrigation::core::Status guardCoreCall(const char* what,
+                                       irrigation::core::ErrorCode code,
+                                       Fn&& fn) {
+    try {
+        return fn();
+    } catch (const std::bad_alloc&) {
+        return irrigation::core::Status::failure(
+            irrigation::core::ErrorCode::LimitExceeded,
+            std::string("Out of memory while trying to ") + what + ".");
+    } catch (const std::exception& e) {
+        return irrigation::core::Status::failure(
+            code, std::string("Unexpected error while trying to ") + what + ": " +
+                      describeException(e));
+    } catch (...) {
+        return irrigation::core::Status::failure(
+            code, std::string("Unexpected error while trying to ") + what + ".");
+    }
+}
+
+// Decorates the project service so that no C++ exception thrown by core code
+// (persistence, geometry, mutators passed in by any widget) can escape into a
+// Qt slot / event handler, where it would terminate the application and lose
+// the user's work. Exceptions become failed Status values instead; a throwing
+// mutator is converted into a failed mutation so the service rolls the
+// project back to its pre-mutation snapshot.
+class GuardedProjectService final : public irrigation::core::IProjectService {
+public:
+    explicit GuardedProjectService(std::unique_ptr<irrigation::core::IProjectService> inner)
+        : inner_(std::move(inner)) {}
+
+    // Invoked after every successful change of the current project's content
+    // (mutation, undo, redo, undelete, unit preset change).
+    void setContentChangedObserver(std::function<void()> observer) {
+        contentChanged_ = std::move(observer);
+    }
+
+    irrigation::core::Status newProject(irrigation::core::UnitPreset preset,
+                                        irrigation::core::DesignSize size) override {
+        auto st = guard("create a new project", irrigation::core::ErrorCode::InvalidArgument,
+                        [&] { return inner_->newProject(preset, size); });
+        if (st.ok()) {
+            trackedPath_.reset();
+        }
+        return st;
+    }
+
+    irrigation::core::Status openProject(const std::filesystem::path& filePath,
+                                         const irrigation::core::LoadOptions& options) override {
+        auto st = guard("open the project", irrigation::core::ErrorCode::IoError,
+                        [&] { return inner_->openProject(filePath, options); });
+        if (st.ok()) {
+            trackedPath_ = filePath;
+        }
+        return st;
+    }
+
+    irrigation::core::Status saveProject(const irrigation::core::SaveOptions& options) override {
+        return guard("save the project", irrigation::core::ErrorCode::IoError,
+                     [&] { return inner_->saveProject(options); });
+    }
+
+    irrigation::core::Status saveProjectAs(const std::filesystem::path& filePath,
+                                           const irrigation::core::SaveOptions& options) override {
+        auto st = guard("save the project", irrigation::core::ErrorCode::IoError,
+                        [&] { return inner_->saveProjectAs(filePath, options); });
+        if (st.ok()) {
+            trackedPath_ = filePath;
+        }
+        return st;
+    }
+
+    irrigation::core::Status setUnitPreset(irrigation::core::UnitPreset preset) override {
+        return guardChange("change the unit preset", [&] { return inner_->setUnitPreset(preset); });
+    }
+
+    [[nodiscard]] irrigation::core::ValidationReport validateCurrentProject() const override {
+        try {
+            return inner_->validateCurrentProject();
+        } catch (...) {
+            return {};
+        }
+    }
+
+    irrigation::core::Result<irrigation::core::BackupResult> triggerAutoBackup() const override {
+        try {
+            return inner_->triggerAutoBackup();
+        } catch (const std::exception& e) {
+            return irrigation::core::Result<irrigation::core::BackupResult>::failure(
+                irrigation::core::ErrorCode::IoError,
+                "Unexpected error while writing the backup: " + describeException(e));
+        } catch (...) {
+            return irrigation::core::Result<irrigation::core::BackupResult>::failure(
+                irrigation::core::ErrorCode::IoError,
+                "Unexpected error while writing the backup.");
+        }
+    }
+
+    [[nodiscard]] const irrigation::core::Project& currentProject() const override {
+        return inner_->currentProject();
+    }
+
+    [[nodiscard]] irrigation::core::ProjectSessionState sessionState() const override {
+        try {
+            lastState_ = inner_->sessionState();
+            return lastState_;
+        } catch (...) {
+            // Best effort (e.g. a file name the narrow code page cannot
+            // represent). Report dirty so the user is still asked to save.
+            irrigation::core::ProjectSessionState st = lastState_;
+            const auto& proj = inner_->currentProject();
+            st.filePath = trackedPath_;
+            st.displayName = trackedPath_.has_value()
+                                 ? fromFileSystemPath(trackedPath_->filename()).toStdString()
+                                 : proj.metadata.projectName;
+            st.unitPreset = proj.units.preset;
+            st.designSize = proj.metadata.designSize;
+            st.entityCount = proj.entities.size();
+            st.isBackupSession = proj.isBackupSession;
+            st.dirty = true;
+            return st;
+        }
+    }
+
+    void markDirty() override { inner_->markDirty(); }
+
+    irrigation::core::Status applyMutation(
+        const std::string& label,
+        const std::function<irrigation::core::Status(irrigation::core::Project&)>& mutator) override {
+        if (!mutator) {
+            return inner_->applyMutation(label, mutator);
+        }
+        auto safeMutator = [&mutator, &label](irrigation::core::Project& p) -> irrigation::core::Status {
+            try {
+                return mutator(p);
+            } catch (const std::bad_alloc&) {
+                return irrigation::core::Status::failure(
+                    irrigation::core::ErrorCode::LimitExceeded,
+                    "Out of memory during \"" + label + "\"; the change was not applied.");
+            } catch (const std::exception& e) {
+                return irrigation::core::Status::failure(
+                    irrigation::core::ErrorCode::ValidationFailed,
+                    "Unexpected error during \"" + label + "\": " + describeException(e) +
+                        " The change was not applied.");
+            } catch (...) {
+                return irrigation::core::Status::failure(
+                    irrigation::core::ErrorCode::ValidationFailed,
+                    "Unexpected error during \"" + label + "\"; the change was not applied.");
+            }
+        };
+        return guardChange("apply the change",
+                           [&] { return inner_->applyMutation(label, safeMutator); });
+    }
+
+    [[nodiscard]] bool canUndo() const override { return inner_->canUndo(); }
+    [[nodiscard]] bool canRedo() const override { return inner_->canRedo(); }
+    irrigation::core::Status undo() override {
+        return guardChange("undo", [&] { return inner_->undo(); });
+    }
+    irrigation::core::Status redo() override {
+        return guardChange("redo", [&] { return inner_->redo(); });
+    }
+    irrigation::core::Status undelete() override {
+        return guardChange("undelete", [&] { return inner_->undelete(); });
+    }
+    [[nodiscard]] std::string undoLabel() const override { return inner_->undoLabel(); }
+    [[nodiscard]] std::string redoLabel() const override { return inner_->redoLabel(); }
+
+private:
+    template <typename Fn>
+    static irrigation::core::Status guard(const char* what,
+                                          irrigation::core::ErrorCode code,
+                                          Fn&& fn) {
+        return guardCoreCall(what, code, std::forward<Fn>(fn));
+    }
+
+    template <typename Fn>
+    irrigation::core::Status guardChange(const char* what, Fn&& fn) {
+        auto st = guard(what, irrigation::core::ErrorCode::ValidationFailed, std::forward<Fn>(fn));
+        if (st.ok() && contentChanged_) {
+            contentChanged_();
+        }
+        return st;
+    }
+
+    std::unique_ptr<irrigation::core::IProjectService> inner_;
+    std::function<void()> contentChanged_;
+    std::optional<std::filesystem::path> trackedPath_;
+    mutable irrigation::core::ProjectSessionState lastState_;
+};
+
+// Project content that hydraulic design / fitting-selection results depend
+// on. Drawing primitives (labels, dimensions, plot layout), raster images,
+// UI settings and manually chosen fittings do not invalidate the results.
+struct HydraulicStateSnapshotData {
+    std::map<irrigation::core::EntityId, irrigation::core::EntityVariant> entities;
+    irrigation::core::CatalogSnapshot catalog;
+    irrigation::core::DesignParameters designParameters;
+    irrigation::core::UnitSettings units;
+
+    bool operator==(const HydraulicStateSnapshotData& other) const = default;
+};
+
+HydraulicStateSnapshotData captureHydraulicState(const irrigation::core::Project& project) {
+    HydraulicStateSnapshotData snap;
+    snap.catalog = project.catalog;
+    snap.designParameters = project.designParameters;
+    snap.units = project.units;
+    for (const auto& [id, ent] : project.entities) {
+        if (std::holds_alternative<irrigation::core::GeometricPrimitiveEntity>(ent) ||
+            std::holds_alternative<irrigation::core::RasterImageEntity>(ent)) {
+            continue;
+        }
+        irrigation::core::EntityVariant copy = ent;
+        std::visit(
+            [](auto& e) {
+                if constexpr (requires { e.selectedFittings; }) {
+                    e.selectedFittings.clear();
+                }
+            },
+            copy);
+        snap.entities.emplace(id, std::move(copy));
+    }
+    return snap;
+}
+
+}  // namespace
+
+struct MainWindow::HydraulicStateSnapshot {
+    HydraulicStateSnapshotData data;
+};
+
+namespace {
+
 std::vector<irrigation::core::Point2D> collectConnectivityMarkPoints(
     const irrigation::core::Project& project,
     const irrigation::core::HydraulicDesignReport& report) {
@@ -135,7 +518,8 @@ std::vector<irrigation::core::Point2D> collectConnectivityMarkPoints(
 MainWindow::MainWindow(std::unique_ptr<irrigation::core::IProjectService> service,
                        QWidget* parent)
     : QMainWindow(parent),
-      service_(service ? std::move(service) : irrigation::core::createProjectService()),
+      service_(std::make_unique<GuardedProjectService>(
+          service ? std::move(service) : irrigation::core::createProjectService())),
       designEngine_(irrigation::core::createHydraulicDesignEngine()),
       reportGenerator_(irrigation::core::createHydraulicReportGenerator()),
       fittingEngine_(irrigation::core::createFittingSelectionEngine()),
@@ -151,6 +535,8 @@ MainWindow::MainWindow(std::unique_ptr<irrigation::core::IProjectService> servic
             irrigation::core::PaperSize::A3,
             irrigation::core::PageOrientation::Landscape);
     }
+    static_cast<GuardedProjectService*>(service_.get())
+        ->setContentChangedObserver([this]() { onProjectContentChanged(); });
     qRegisterMetaType<irrigation::core::ErrorCode>("irrigation::core::ErrorCode");
     qRegisterMetaType<irrigation::core::EntityId>("irrigation::core::EntityId");
     qRegisterMetaType<irrigation::core::DefaultSnapBehavior>(
@@ -244,12 +630,14 @@ MainWindow::MainWindow(std::unique_ptr<irrigation::core::IProjectService> servic
         }
     }
 
+    adoptProjectUiSettings();
     refreshIcons();
     refreshSessionUi();
     statusBar()->showMessage(QStringLiteral("Ready"));
 }
 
 MainWindow::~MainWindow() {
+    static_cast<GuardedProjectService*>(service_.get())->setContentChangedObserver({});
     if (autoBackupTimer_) {
         autoBackupTimer_->stop();
     }
@@ -1320,8 +1708,7 @@ void MainWindow::createMenus() {
     recentMenu->setObjectName(QStringLiteral("menuFileRecent"));
     auto populateRecent = [this, recentMenu]() {
         recentMenu->clear();
-        QSettings settings(QStringLiteral("IrrigationApp"), QStringLiteral("IrrigationApp"));
-        const QStringList files = settings.value(QStringLiteral("RecentFiles")).toStringList();
+        const QStringList files = recentFiles();
         if (files.isEmpty()) {
             QAction* none = recentMenu->addAction(tr("(No Recent Files)"));
             none->setEnabled(false);
@@ -1332,9 +1719,7 @@ void MainWindow::createMenus() {
             act->setToolTip(path);
             act->setData(path);
             connect(act, &QAction::triggered, this, [this, path]() {
-                if (!openProjectFile(path, irrigation::core::LoadOptions{})) {
-                    showInteractiveError(tr("Open Recent"), tr("Failed to open: %1").arg(path));
-                }
+                (void)openRecentProject(path);
             });
         }
     };
@@ -1768,7 +2153,7 @@ void MainWindow::createMenus() {
         }
         bool ok = false;
         const QString text = QInputDialog::getText(
-            this, tr("Move Entities"), tr("Delta X,Y (m):"), QLineEdit::Normal,
+            this, tr("Move Entities"), tr("Delta X,Y (%1):").arg(lengthUnitSymbolText()), QLineEdit::Normal,
             QStringLiteral("1.0,0.0"), &ok);
         if (!ok) {
             return;
@@ -2042,7 +2427,7 @@ void MainWindow::createMenus() {
         const auto ids = planViewport_->selectedEntityIds();
         irrigation::core::Point2D defaultPivot{0.0, 0.0};
         if (const auto* ent = proj.findEntity(ids.front())) {
-            const auto b = irrigation::core::computeEntityBounds(*ent);
+            const auto b = PlanViewportWidget::entityWorldBounds(proj, *ent);
             if (b.valid) {
                 defaultPivot = {(b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5};
             }
@@ -2137,7 +2522,7 @@ void MainWindow::createMenus() {
         const auto id = planViewport_->selectedEntityIds().front();
         irrigation::core::Point2D defaultPt{0.0, 0.0};
         if (const auto* ent = proj.findEntity(id)) {
-            const auto b = irrigation::core::computeEntityBounds(*ent);
+            const auto b = PlanViewportWidget::entityWorldBounds(proj, *ent);
             if (b.valid) {
                 defaultPt = {(b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5};
             }
@@ -2244,7 +2629,7 @@ void MainWindow::createMenus() {
         keepYSpin->setDecimals(3);
         keepYSpin->setSuffix(QStringLiteral(" %1").arg(dSym));
         if (const auto* ent = proj.findEntity(targetId)) {
-            const auto b = irrigation::core::computeEntityBounds(*ent);
+            const auto b = PlanViewportWidget::entityWorldBounds(proj, *ent);
             if (b.valid) {
                 keepXSpin->setValue(toDisp(b.min.x));
                 keepYSpin->setValue(toDisp(b.min.y));
@@ -2359,7 +2744,9 @@ void MainWindow::createMenus() {
             return;
         }
         auto session = irrigation::core::createCatalogSession();
-        auto seedStatus = session->seedReferenceCatalog();
+        auto seedStatus = guardCoreCall(
+            "seed the reference catalog", irrigation::core::ErrorCode::IoError,
+            [&] { return session->seedReferenceCatalog(); });
         if (!seedStatus.ok()) {
             showInteractiveError(
                 tr("Seed Reference Catalog"),
@@ -2431,7 +2818,16 @@ void MainWindow::createMenus() {
             return;
         }
         auto repo = irrigation::core::createCatalogRepository();
-        auto loaded = repo->loadFromFile(irrigation::ui::toFileSystemPath(path));
+        decltype(repo->loadFromFile(std::filesystem::path{})) loaded;
+        const auto loadStatus = guardCoreCall(
+            "read the catalog file", irrigation::core::ErrorCode::IoError, [&] {
+                loaded = repo->loadFromFile(irrigation::ui::toFileSystemPath(path));
+                return irrigation::core::Status::success();
+            });
+        if (!loadStatus.ok()) {
+            showInteractiveError(tr("Sync Catalog"), QString::fromStdString(loadStatus.message));
+            return;
+        }
         if (!loaded.ok()) {
             showInteractiveError(
                 tr("Sync Catalog"),
@@ -3204,7 +3600,7 @@ void MainWindow::refreshLiveFlowLabel(const irrigation::core::LiveFlowSummary& s
 
 void MainWindow::refreshSessionUi() {
     const irrigation::core::ProjectSessionState state = service_->sessionState();
-    const QString displayName = QString::fromStdString(state.displayName);
+    const QString displayName = sessionDisplayName();
 
     QString title = QStringLiteral("%1[*] - Dewdrop DripDraft").arg(displayName);
     if (state.isBackupSession) {
@@ -3225,7 +3621,7 @@ void MainWindow::refreshSessionUi() {
 
     if (planViewport_) {
         const QString projPath = state.filePath.has_value()
-                                     ? QString::fromStdWString(state.filePath->wstring())
+                                     ? fromFileSystemPath(*state.filePath)
                                      : QString();
         planViewport_->setProjectFilePath(projPath);
         planViewport_->refreshFromProject();
@@ -3301,15 +3697,33 @@ bool MainWindow::newProjectAction(irrigation::core::UnitPreset preset) {
         return false;
     }
 
-    clearError();
-    resetUiSettingsToDefaults();
-    restoreUiSettingsJson(service_->currentProject().persistedUiSettingsJson);
-    invalidateHydraulicResults();
-    lastPlotLayout_.reset();
+    resetSessionStateForNewProject();
     refreshSessionUi();
     planViewport_->zoomAll();
     statusBar()->showMessage(tr("Ready"), kDefaultStatusMessageMs);
     return true;
+}
+
+void MainWindow::resetSessionStateForNewProject() {
+    clearError();
+    // Nothing interactive from the previous project may survive: selection,
+    // drafts, view history, prototypes (catalog ids), raster approvals.
+    if (planViewport_) {
+        planViewport_->resetForNewProject();
+    }
+    adoptProjectUiSettings();
+    invalidateHydraulicResults();
+    lastPlotLayout_.reset();
+    // Modeless viewers hold data (BOM: a project copy) of the old project.
+    if (bomReportViewerDialog_) {
+        bomReportViewerDialog_->close();
+    }
+    if (reportViewerDialog_) {
+        reportViewerDialog_->close();
+    }
+    if (showFlowDialog_) {
+        showFlowDialog_->close();
+    }
 }
 
 bool MainWindow::openProjectFile(const QString& filePath,
@@ -3328,11 +3742,7 @@ bool MainWindow::openProjectFile(const QString& filePath,
         return false;
     }
 
-    clearError();
-    resetUiSettingsToDefaults();
-    restoreUiSettingsJson(service_->currentProject().persistedUiSettingsJson);
-    invalidateHydraulicResults();
-    lastPlotLayout_.reset();
+    resetSessionStateForNewProject();
     refreshSessionUi();
     planViewport_->zoomAll();
     const QString fileName = QFileInfo(filePath).fileName();
@@ -3358,9 +3768,9 @@ bool MainWindow::saveCurrentProject() {
 
     clearError();
     refreshSessionUi();
+    const auto savedPath = service_->sessionState().filePath;
     const QString fileName =
-        QFileInfo(QString::fromStdWString(service_->sessionState().filePath->wstring()))
-            .fileName();
+        savedPath.has_value() ? fromFileSystemPath(savedPath->filename()) : QString();
     statusBar()->showMessage(tr("Saved %1").arg(fileName), kDefaultStatusMessageMs);
     return true;
 }
@@ -3506,6 +3916,7 @@ bool MainWindow::runHydraulicDesign(const irrigation::core::DesignRunOptions& op
         return false;
     }
 
+    ScopedFlag applyingResults(suppressHydraulicInvalidation_);
     irrigation::core::Project working = service_->currentProject();
     const auto res = designEngine_->runDesign(working, options);
     if (!res.ok() || !res.value.has_value()) {
@@ -3537,6 +3948,7 @@ bool MainWindow::runHydraulicDesign(const irrigation::core::DesignRunOptions& op
                                 ? tr("Hydraulic design stopped: unconnected outlet(s) detected (AT-03a).")
                                 : tr("Hydraulic design stopped: validation failed (AT-03b).");
         setError(irrigation::core::ErrorCode::ValidationFailed, msg);
+        captureHydraulicSnapshot();
         refreshSessionUi();
         emit designCompleted(false);
         return false;
@@ -3557,6 +3969,7 @@ bool MainWindow::runHydraulicDesign(const irrigation::core::DesignRunOptions& op
         return false;
     }
 
+    captureHydraulicSnapshot();
     clearError();
     refreshSessionUi();
     statusBar()->showMessage(
@@ -3699,6 +4112,7 @@ bool MainWindow::runFittingSelection(
         return false;
     }
 
+    ScopedFlag applyingResults(suppressHydraulicInvalidation_);
     irrigation::core::Project working = service_->currentProject();
     const auto res = fittingEngine_->selectFittings(working, options);
     if (!res.ok() || !res.value.has_value()) {
@@ -3730,6 +4144,7 @@ bool MainWindow::runFittingSelection(
         }
     }
 
+    captureHydraulicSnapshot();
     clearError();
     refreshSessionUi();
     statusBar()->showMessage(
@@ -4085,15 +4500,24 @@ std::optional<irrigation::core::VectorImportResult> MainWindow::importVectorFile
             res = cadImportExportEngine_->importVectorFile(
                 mutableProj, toFileSystemPath(filePath), settings);
             if (!res.ok()) {
-                return irrigation::core::Status::failure(res.error, res.message);
+                return irrigation::core::Status::failure(res.error, res.message, res.diagnostics);
             }
             return irrigation::core::Status::success();
         });
     if (!st.ok() || !res.ok() || !res.value.has_value()) {
         const auto errCode = !st.ok() ? st.error : res.error;
         const std::string errMsg = !st.ok() ? st.message : res.message;
-        setError(errCode, errMsg.empty() ? tr("Failed to import vector file.")
-                                         : QString::fromStdString(errMsg));
+        QString message = errMsg.empty() ? tr("Failed to import vector file.")
+                                         : QString::fromUtf8(errMsg);
+        int shown = 0;
+        for (const auto& d : st.diagnostics) {
+            if (d.severity == irrigation::core::DiagnosticSeverity::Info || shown >= 5) {
+                continue;
+            }
+            message += QStringLiteral("\n") + QString::fromUtf8(d.message);
+            ++shown;
+        }
+        setError(errCode, message);
         return std::nullopt;
     }
     clearError();
@@ -4120,8 +4544,11 @@ bool MainWindow::exportVectorFile(
                  tr("CAD import/export engine is unavailable."));
         return false;
     }
-    const auto st = cadImportExportEngine_->exportVectorFile(
-        service_->currentProject(), toFileSystemPath(filePath), options);
+    const auto st = guardCoreCall(
+        "export the vector file", irrigation::core::ErrorCode::IoError, [&] {
+            return cadImportExportEngine_->exportVectorFile(
+                service_->currentProject(), toFileSystemPath(filePath), options);
+        });
     if (!st.ok()) {
         setError(st.error, formatStatusMessage(st, tr("Failed to export vector file.")));
         return false;
@@ -4174,6 +4601,15 @@ irrigation::core::EntityId MainWindow::importRasterImage(
         return irrigation::core::kInvalidEntityId;
     }
     clearError();
+    // The caller picked this file explicitly: it may be rendered even when it
+    // lies outside the project folder.
+    if (planViewport_) {
+        if (const auto* ent = service_->currentProject().findEntity(*res.value)) {
+            if (const auto* raster = std::get_if<irrigation::core::RasterImageEntity>(ent)) {
+                planViewport_->approveRasterPaths({planViewport_->resolvedRasterPath(*raster)});
+            }
+        }
+    }
     refreshSessionUi();
     statusBar()->showMessage(
         tr("Imported image %1").arg(QFileInfo(imagePath).fileName()),
@@ -4430,8 +4866,7 @@ bool MainWindow::maybeSave() {
         return true;
     }
 
-    const QString displayName =
-        QString::fromStdString(service_->sessionState().displayName);
+    const QString displayName = sessionDisplayName();
     const QMessageBox::StandardButton choice = QMessageBox::warning(
         this,
         tr("Unsaved Changes"),
@@ -4451,10 +4886,108 @@ bool MainWindow::maybeSave() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    // The catalog editor is a child window with its own unsaved-changes
+    // prompt; give it the chance to save (or veto the exit) first.
+    if (catalogEditorWindow_ && catalogEditorWindow_->isVisible() &&
+        !catalogEditorWindow_->close()) {
+        event->ignore();
+        return;
+    }
     if (maybeSave()) {
         event->accept();
     } else {
         event->ignore();
+    }
+}
+
+QString MainWindow::sessionDisplayName() const {
+    const irrigation::core::ProjectSessionState state = service_->sessionState();
+    if (state.filePath.has_value()) {
+        // Decode from the native path (UTF-16 on Windows) rather than trusting
+        // the narrow displayName string's encoding.
+        const QString name = fromFileSystemPath(state.filePath->filename());
+        if (!name.isEmpty()) {
+            return name;
+        }
+    }
+    return QString::fromUtf8(state.displayName);
+}
+
+QString MainWindow::lengthUnitSymbolText() const {
+    return QString::fromUtf8(irrigation::core::lengthUnitSymbol(
+        service_->currentProject().units.distance));
+}
+
+QStringList MainWindow::recentFiles() {
+    QSettings settings(QStringLiteral("IrrigationApp"), QStringLiteral("IrrigationApp"));
+    return settings.value(kRecentFilesKey).toStringList();
+}
+
+void MainWindow::addRecentFile(const QString& filePath) {
+    if (filePath.trimmed().isEmpty()) {
+        return;
+    }
+    const QString absolute = QDir::cleanPath(QFileInfo(filePath).absoluteFilePath());
+    QSettings settings(QStringLiteral("IrrigationApp"), QStringLiteral("IrrigationApp"));
+    QStringList files = settings.value(kRecentFilesKey).toStringList();
+    files.erase(std::remove_if(files.begin(), files.end(),
+                               [&](const QString& p) {
+#if defined(_WIN32)
+                                   return p.compare(absolute, Qt::CaseInsensitive) == 0;
+#else
+                                   return p == absolute;
+#endif
+                               }),
+                files.end());
+    files.prepend(absolute);
+    while (files.size() > kMaxRecentFiles) {
+        files.removeLast();
+    }
+    settings.setValue(kRecentFilesKey, files);
+}
+
+bool MainWindow::openRecentProject(const QString& filePath) {
+    if (!maybeSave()) {
+        return false;
+    }
+    if (!openProjectFile(filePath, irrigation::core::LoadOptions{})) {
+        showInteractiveError(tr("Open Recent"), tr("Failed to open: %1").arg(filePath));
+        return false;
+    }
+    addRecentFile(filePath);
+    confirmUntrustedRasterPaths();
+    return true;
+}
+
+void MainWindow::confirmUntrustedRasterPaths() {
+    if (!planViewport_) {
+        return;
+    }
+    const QStringList paths = planViewport_->untrustedRasterPaths();
+    if (paths.isEmpty()) {
+        return;
+    }
+    QStringList shown;
+    for (const QString& p : paths) {
+        shown.push_back(QDir::toNativeSeparators(p));
+        if (shown.size() >= 10) {
+            shown.push_back(tr("... and %1 more").arg(paths.size() - 10));
+            break;
+        }
+    }
+    const QMessageBox::StandardButton choice = QMessageBox::warning(
+        this,
+        tr("Load External Images?"),
+        tr("This project references image files outside its project folder "
+           "(network shares or other locations):\n\n%1\n\n"
+           "Opening files on a network share can send your Windows credentials to "
+           "that computer. Only load them if you trust where this project came from.\n\n"
+           "Load these images?")
+            .arg(shown.join(QLatin1Char('\n'))),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No);
+    if (choice == QMessageBox::Yes) {
+        planViewport_->approveRasterPaths(paths);
     }
 }
 
@@ -4482,6 +5015,8 @@ void MainWindow::onOpenTriggered() {
     }
 
     if (openProjectFile(filePath)) {
+        addRecentFile(filePath);
+        confirmUntrustedRasterPaths();
         return;
     }
 
@@ -4498,6 +5033,9 @@ void MainWindow::onOpenTriggered() {
             if (!openProjectFile(filePath, readOnlyOptions)) {
                 showInteractiveError(tr("Open Project Error"),
                                      tr("Unable to open the project file."));
+            } else {
+                addRecentFile(filePath);
+                confirmUntrustedRasterPaths();
             }
         }
         return;
@@ -4521,8 +5059,7 @@ void MainWindow::onSaveTriggered() {
 
 void MainWindow::onSaveAsTriggered() {
     const QString ext = QString::fromUtf8(irrigation::core::kProjectFileExtension);
-    QString defaultName =
-        QString::fromStdString(service_->sessionState().displayName);
+    QString defaultName = sessionDisplayName();
     if (!defaultName.endsWith(ext, Qt::CaseInsensitive)) {
         defaultName += ext;
     }
@@ -4540,10 +5077,13 @@ void MainWindow::onSaveAsTriggered() {
     if (!saveProjectToFile(filePath)) {
         showInteractiveError(tr("Save Project Error"),
                              tr("Unable to save the project file."));
+        return;
     }
+    addRecentFile(filePath);
 }
 
 void MainWindow::invalidateHydraulicResults() {
+    hydraulicSnapshot_.reset();
     lastDesignReport_.reset();
     lastFittingReport_.reset();
     if (planViewport_) {
@@ -4995,19 +5535,81 @@ void MainWindow::restoreUiSettingsJson(const std::string& jsonText) {
 }
 
 void MainWindow::syncPersistedUiSettingsToProject() {
-    if (!service_) {
-        return;
+    // All setters commit immediately, so at save time there is normally
+    // nothing left to write (and in particular no hidden undo entry is
+    // created). This only catches a change that bypassed the setters.
+    (void)commitUiSettingsChange(tr("Update Project Settings"));
+}
+
+bool MainWindow::commitUiSettingsChange(const QString& undoLabel) {
+    if (!service_ || adoptingProjectUiSettings_) {
+        return true;
     }
     const std::string json = serializeUiSettingsJson().toStdString();
-    if (service_->currentProject().persistedUiSettingsJson == json) {
-        return;
+    if (json == syncedUiSettingsJson_) {
+        return true;  // Semantically unchanged; keep the project untouched.
     }
-    (void)service_->applyMutation(
-        "Update Persisted UI Settings",
+    const std::string prevProjectJson = syncedProjectUiJson_;
+    const std::string prevUiJson = syncedUiSettingsJson_;
+    // Update the trackers first so the content-changed observer does not
+    // mistake our own write for an undo/redo of the settings.
+    syncedProjectUiJson_ = json;
+    syncedUiSettingsJson_ = json;
+    const auto st = service_->applyMutation(
+        undoLabel.toStdString(),
         [&json](irrigation::core::Project& p) -> irrigation::core::Status {
             p.persistedUiSettingsJson = json;
             return irrigation::core::Status::success();
         });
+    if (!st.ok()) {
+        syncedProjectUiJson_ = prevProjectJson;
+        syncedUiSettingsJson_ = prevUiJson;
+        setError(st.error, formatStatusMessage(st, tr("Failed to store the settings in the project.")));
+        return false;
+    }
+    setWindowModified(service_->sessionState().dirty);
+    refreshUndoRedoActions();
+    return true;
+}
+
+void MainWindow::adoptProjectUiSettings() {
+    const std::string json = service_ ? service_->currentProject().persistedUiSettingsJson
+                                      : std::string{};
+    const bool wasAdopting = adoptingProjectUiSettings_;
+    adoptingProjectUiSettings_ = true;
+    resetUiSettingsToDefaults();
+    restoreUiSettingsJson(json);
+    adoptingProjectUiSettings_ = wasAdopting;
+    syncedProjectUiJson_ = json;
+    syncedUiSettingsJson_ = serializeUiSettingsJson().toStdString();
+}
+
+void MainWindow::onProjectContentChanged() {
+    if (!service_) {
+        return;
+    }
+    const auto& project = service_->currentProject();
+    // Undo / redo (or any other mutation) may have swapped the persisted UI
+    // settings: bring the in-memory copies back in line with the project.
+    if (!adoptingProjectUiSettings_ && project.persistedUiSettingsJson != syncedProjectUiJson_) {
+        adoptProjectUiSettings();
+    }
+    // Design / fitting results describe the network they were computed on.
+    if (!suppressHydraulicInvalidation_ && hydraulicSnapshot_ &&
+        !(captureHydraulicState(project) == hydraulicSnapshot_->data)) {
+        invalidateHydraulicResults();
+        statusBar()->showMessage(
+            tr("Network changed: hydraulic design results cleared - run the design again."),
+            kDefaultStatusMessageMs);
+    }
+}
+
+void MainWindow::captureHydraulicSnapshot() {
+    if (!service_) {
+        return;
+    }
+    hydraulicSnapshot_ = std::make_unique<HydraulicStateSnapshot>();
+    hydraulicSnapshot_->data = captureHydraulicState(service_->currentProject());
 }
 
 const irrigation::core::LabelSettings& MainWindow::labelSettings() const {
@@ -5030,16 +5632,23 @@ const irrigation::core::CostingReportOptions& MainWindow::costingReportOptions()
     return costingReportOptions_;
 }
 
+// The per-project workflow settings live in MainWindow members but are
+// persisted in Project::persistedUiSettingsJson. Every change is written to
+// the project immediately as a normal, labelled undo step so that the project
+// becomes dirty (unsaved-changes prompt) and Undo restores the old values.
 void MainWindow::setLabelSettings(const irrigation::core::LabelSettings& settings) {
     labelSettings_ = settings;
+    (void)commitUiSettingsChange(tr("Change Label Settings"));
 }
 
 void MainWindow::setActivePlotTemplate(const irrigation::core::PlotTemplate& tpl) {
     activePlotTemplate_ = tpl;
+    (void)commitUiSettingsChange(tr("Change Plot Template"));
 }
 
 void MainWindow::setImportExportSettings(const irrigation::core::ImportExportSettings& settings) {
     importExportSettings_ = settings;
+    (void)commitUiSettingsChange(tr("Change Import/Export Settings"));
 }
 
 void MainWindow::setPressureMarkerSettings(
@@ -5048,10 +5657,12 @@ void MainWindow::setPressureMarkerSettings(
     if (planViewport_) {
         planViewport_->setPressureLimitMarkerSettings(pressureMarkerSettings_);
     }
+    (void)commitUiSettingsChange(tr("Change Report Marker Settings"));
 }
 
 void MainWindow::setCostingReportOptions(const irrigation::core::CostingReportOptions& options) {
     costingReportOptions_ = options;
+    (void)commitUiSettingsChange(tr("Change Costing Report Options"));
 }
 
 void MainWindow::onUndoTriggered() {
@@ -5887,6 +6498,7 @@ void MainWindow::onRunDesignTriggered() {
                     mutableProj.lastDesignDiagnostics = preReport.diagnostics;
                     return irrigation::core::Status::success();
                 });
+            captureHydraulicSnapshot();
             QMessageBox::warning(
                 this,
                 tr("Design Validation Failed"),
@@ -6053,10 +6665,7 @@ void MainWindow::onReportSettingsTriggered() {
                              service_->currentProject().units,
                              this);
     if (dlg.exec() == QDialog::Accepted) {
-        pressureMarkerSettings_ = dlg.settings();
-        if (planViewport_) {
-            planViewport_->setPressureLimitMarkerSettings(pressureMarkerSettings_);
-        }
+        setPressureMarkerSettings(dlg.settings());
         statusBar()->showMessage(tr("Report marker settings updated."),
                                  kDefaultStatusMessageMs);
     }
@@ -6222,7 +6831,7 @@ void MainWindow::onSupplierMultipliersTriggered() {
 void MainWindow::onCostingReportOptionsTriggered() {
     CostingReportOptionsDialog dlg(costingReportOptions_, this);
     if (dlg.exec() == QDialog::Accepted) {
-        costingReportOptions_ = dlg.options();
+        setCostingReportOptions(dlg.options());
         statusBar()->showMessage(tr("Costing report options updated."),
                                  kDefaultStatusMessageMs);
     }
@@ -6434,7 +7043,7 @@ void MainWindow::onPlotTemplateEditorTriggered() {
                 }
             });
     if (dlg.exec() == QDialog::Accepted) {
-        activePlotTemplate_ = dlg.plotTemplate();
+        setActivePlotTemplate(dlg.plotTemplate());
         statusBar()->showMessage(
             tr("Plot template \"%1\" updated.")
                 .arg(QString::fromStdString(activePlotTemplate_.name)),
@@ -6445,7 +7054,7 @@ void MainWindow::onPlotTemplateEditorTriggered() {
 void MainWindow::onLabelSettingsTriggered() {
     LabelSettingsDialog dlg(labelSettings_, service_->currentProject().units, this);
     if (dlg.exec() == QDialog::Accepted) {
-        labelSettings_ = dlg.labelSettings();
+        setLabelSettings(dlg.labelSettings());
         statusBar()->showMessage(tr("Label settings updated."), kDefaultStatusMessageMs);
     }
 }
@@ -6714,9 +7323,12 @@ void MainWindow::onImportVectorTriggered() {
         return;
     }
     auto settings = importExportSettings_;
-    if (!importVectorFile(filePath, settings).has_value()) {
+    const auto result = importVectorFile(filePath, settings);
+    if (!result.has_value()) {
         showInteractiveError(tr("Import Error"), tr("Failed to import vector file."));
+        return;
     }
+    showImportDiagnostics(this, tr("Import"), result->diagnostics);
 }
 
 void MainWindow::onImportContoursTriggered() {
@@ -6734,10 +7346,13 @@ void MainWindow::onImportContoursTriggered() {
     if (ext == QStringLiteral("csv") || ext == QStringLiteral("txt")) {
         settings.csvGroupedById = true;
     }
-    if (!importVectorFile(filePath, settings).has_value()) {
+    const auto result = importVectorFile(filePath, settings);
+    if (!result.has_value()) {
         showInteractiveError(tr("Import Contours Error"),
                              tr("Failed to import contour file."));
+        return;
     }
+    showImportDiagnostics(this, tr("Import Contours"), result->diagnostics);
 }
 
 void MainWindow::onImportImageTriggered() {
@@ -6894,7 +7509,7 @@ void MainWindow::onImportExportSettingsTriggered() {
     if (dlg.exec() != QDialog::Accepted) {
         return;
     }
-    importExportSettings_ = dlg.settings();
+    setImportExportSettings(dlg.settings());
     statusBar()->showMessage(tr("Import/Export settings updated"), kDefaultStatusMessageMs);
 }
 
@@ -7098,8 +7713,18 @@ void MainWindow::onModifyChangeTypeTriggered() {
             return irrigation::core::Status::failure(r.error, r.message);
         }
         changedCount = *r.value;
+        if (changedCount == 0) {
+            // Roll back: a no-op must not leave an undo entry / dirty flag.
+            return irrigation::core::Status::failure(irrigation::core::ErrorCode::NotFound,
+                                                     std::string{});
+        }
         return irrigation::core::Status::success();
     });
+    if (changedCount == 0 && st.error == irrigation::core::ErrorCode::NotFound &&
+        st.message.empty()) {
+        statusBar()->showMessage(tr("No matching entities changed."), kDefaultStatusMessageMs);
+        return;
+    }
     if (!st.ok()) {
         showInteractiveError(tr("Change Type"), QString::fromStdString(st.message));
         return;
@@ -7309,6 +7934,15 @@ void MainWindow::onDimensionSettingsTriggered() {
     }
     DimensionSettingsDialog dlg(layers.isEmpty() ? QStringList{QStringLiteral("DRAWING")} : layers, this);
     if (dlg.exec() == QDialog::Accepted) {
+        if (planViewport_) {
+            PlanViewportWidget::DimensionStyle style = planViewport_->dimensionStyle();
+            style.layer = dlg.layer();
+            style.textPrefix = dlg.textPrefix();
+            style.textSuffix = dlg.textSuffix();
+            style.textOverwrite = dlg.textOverwrite();
+            style.textOverwriteValue = dlg.textOverwriteValue();
+            planViewport_->setDimensionStyle(style);
+        }
         statusBar()->showMessage(tr("Dimension settings updated."), kDefaultStatusMessageMs);
     }
 }
@@ -7316,6 +7950,22 @@ void MainWindow::onDimensionSettingsTriggered() {
 void MainWindow::onLeaderDatumSettingsTriggered() {
     LeaderDatumSettingsDialog dlg(this);
     if (dlg.exec() == QDialog::Accepted) {
+        if (planViewport_) {
+            PlanViewportWidget::LeaderDatumStyle style = planViewport_->leaderDatumStyle();
+            switch (dlg.datumMode()) {
+                case LeaderDatumSettingsDialog::DatumMode::X:
+                    style.datumMode = PlanViewportWidget::LeaderDatumStyle::DatumMode::X;
+                    break;
+                case LeaderDatumSettingsDialog::DatumMode::Y:
+                    style.datumMode = PlanViewportWidget::LeaderDatumStyle::DatumMode::Y;
+                    break;
+                case LeaderDatumSettingsDialog::DatumMode::XY:
+                    style.datumMode = PlanViewportWidget::LeaderDatumStyle::DatumMode::XY;
+                    break;
+            }
+            style.leaderText = dlg.text().trimmed();
+            planViewport_->setLeaderDatumStyle(style);
+        }
         statusBar()->showMessage(tr("Leader / Datum settings updated."), kDefaultStatusMessageMs);
     }
 }
@@ -7391,7 +8041,7 @@ void MainWindow::onLinearCopyTriggered() {
     }
     bool ok = false;
     const QString text = QInputDialog::getText(
-        this, tr("Linear Copy"), tr("Step X,Y (m):"), QLineEdit::Normal,
+        this, tr("Linear Copy"), tr("Step X,Y (%1):").arg(lengthUnitSymbolText()), QLineEdit::Normal,
         QStringLiteral("2.0,0.0"), &ok);
     if (!ok) {
         return;
@@ -7424,11 +8074,37 @@ void MainWindow::onRadialCopyTriggered() {
     if (dlg.exec() != QDialog::Accepted) {
         return;
     }
+    // Rotation centre: defaults to the centre of the selection's extents
+    // (RadialCopyDialog has no centre field yet), editable in project units.
+    const auto& units = service_->currentProject().units;
+    irrigation::core::Point2D defaultCentre{0.0, 0.0};
+    if (const auto sel = planViewport_->selectionWorldBounds(); sel.valid) {
+        defaultCentre = sel.center();
+    }
+    const auto toDisp = [&](double m) {
+        return irrigation::core::convertLength(m, irrigation::core::LengthUnit::Meter, units.distance);
+    };
+    bool ok = false;
+    const QString centreText = QInputDialog::getText(
+        this, tr("Radial Copy"), tr("Centre X,Y (%1):").arg(lengthUnitSymbolText()),
+        QLineEdit::Normal,
+        QStringLiteral("%1,%2")
+            .arg(toDisp(defaultCentre.x), 0, 'f', 3)
+            .arg(toDisp(defaultCentre.y), 0, 'f', 3),
+        &ok);
+    if (!ok) {
+        return;
+    }
+    const auto centre = irrigation::core::parseCoordinatePair(centreText.toStdString(), units);
+    if (!centre.has_value()) {
+        showInteractiveError(tr("Radial Copy"), tr("Invalid centre X,Y."));
+        return;
+    }
     const auto ids = planViewport_->selectedEntityIds();
     const double span = dlg.spanAngleDeg();
     const int copies = dlg.copies();
     const auto st = service_->applyMutation("Copy Radial", [&](irrigation::core::Project& p) {
-        auto r = planViewport_->geometryEditor()->copyRadial(p, ids, {0.0, 0.0}, span, copies);
+        auto r = planViewport_->geometryEditor()->copyRadial(p, ids, *centre, span, copies);
         return r.ok() ? irrigation::core::Status::success()
                       : irrigation::core::Status::failure(r.error, r.message);
     });
@@ -7445,7 +8121,7 @@ void MainWindow::onMultipleCopyTriggered() {
     }
     bool ok = false;
     const QString text = QInputDialog::getText(
-        this, tr("Multiple Copy"), tr("Delta X,Y (m):"), QLineEdit::Normal,
+        this, tr("Multiple Copy"), tr("Delta X,Y (%1):").arg(lengthUnitSymbolText()), QLineEdit::Normal,
         QStringLiteral("2.0,0.0"), &ok);
     if (!ok) {
         return;
@@ -7477,7 +8153,7 @@ void MainWindow::onResizeDialogTriggered() {
     const auto id = planViewport_->selectedEntityIds().front();
     irrigation::core::Point2D defaultAnchor{0.0, 0.0};
     if (const auto* ent = proj.findEntity(id)) {
-        const auto b = irrigation::core::computeEntityBounds(*ent);
+        const auto b = PlanViewportWidget::entityWorldBounds(proj, *ent);
         if (b.valid) {
             defaultAnchor = {b.min.x, b.min.y};
         }
@@ -7512,17 +8188,49 @@ void MainWindow::onMakeActiveAreaTriggered() {
     irrigation::core::BoundingBox2D box;
     for (const auto id : planViewport_->selectedEntityIds()) {
         if (const auto* ent = proj.findEntity(id)) {
-            const auto b = irrigation::core::computeEntityBounds(*ent);
+            const auto b = PlanViewportWidget::entityWorldBounds(proj, *ent);
             if (b.valid) {
                 box.expand(b.min);
                 box.expand(b.max);
             }
         }
     }
-    if (box.valid) {
-        activePlotTemplate_.activeAreaMm = {box.min.x, box.min.y, box.width(), box.height()};
-        statusBar()->showMessage(tr("Active area updated from selection."), kDefaultStatusMessageMs);
+    if (!box.valid) {
+        return;
     }
+    // The active area is a paper rectangle in millimetres relative to the
+    // sheet's lower-left corner. Map the selected world extents through the
+    // placed plot layout (its world origin and print scale).
+    if (!lastPlotLayout_.has_value() || lastPlotLayout_->printScaleDenominator <= 0.0) {
+        statusBar()->showMessage(
+            tr("Place a plot layout first (Draw > Plot Layout) so the selection can be "
+               "mapped to paper coordinates."),
+            kDefaultStatusMessageMs);
+        return;
+    }
+    const auto& layout = *lastPlotLayout_;
+    const double mmPerM = 1000.0 / layout.printScaleDenominator;
+    const double paperWmm = layout.worldWidthM * mmPerM;
+    const double paperHmm = layout.worldHeightM * mmPerM;
+    double x0 = (box.min.x - layout.worldOrigin.x) * mmPerM;
+    double y0 = (box.min.y - layout.worldOrigin.y) * mmPerM;
+    double x1 = (box.max.x - layout.worldOrigin.x) * mmPerM;
+    double y1 = (box.max.y - layout.worldOrigin.y) * mmPerM;
+    if (paperWmm > 0.0 && paperHmm > 0.0) {
+        x0 = std::clamp(x0, 0.0, paperWmm);
+        x1 = std::clamp(x1, 0.0, paperWmm);
+        y0 = std::clamp(y0, 0.0, paperHmm);
+        y1 = std::clamp(y1, 0.0, paperHmm);
+    }
+    if (x1 - x0 <= 0.0 || y1 - y0 <= 0.0) {
+        statusBar()->showMessage(tr("The selection lies outside the plot layout sheet."),
+                                 kDefaultStatusMessageMs);
+        return;
+    }
+    irrigation::core::PlotTemplate tpl = activePlotTemplate_;
+    tpl.activeAreaMm = {x0, y0, x1 - x0, y1 - y0};
+    setActivePlotTemplate(tpl);
+    statusBar()->showMessage(tr("Active area updated from selection."), kDefaultStatusMessageMs);
 }
 
 void MainWindow::onMakeLegendTriggered() {
@@ -7562,8 +8270,16 @@ void MainWindow::onMoveFillsToBackTriggered() {
 }
 
 void MainWindow::onSavePlotTemplateFileTriggered() {
+    // The active template is stored in the project's UI settings; make sure
+    // the latest edits are committed there (marks the project dirty) and say
+    // so truthfully - it is written to disk with the next project save.
+    if (!commitUiSettingsChange(tr("Change Plot Template"))) {
+        showInteractiveError(tr("Save Template"), tr("Failed to store the plot template."));
+        return;
+    }
     statusBar()->showMessage(
-        tr("Plot template \"%1\" saved in project.").arg(QString::fromStdString(activePlotTemplate_.name)),
+        tr("Plot template \"%1\" stored in the project; save the project to keep it.")
+            .arg(QString::fromStdString(activePlotTemplate_.name)),
         kDefaultStatusMessageMs);
 }
 
@@ -7750,20 +8466,45 @@ SettingsSheetState MainWindow::buildSettingsSheetState() const {
 void MainWindow::applySettingsSheetState(const SettingsSheetState& st) {
     uiPrefs_ = st;
     saveSettingsSheetUiPreferences();
-    labelSettings_ = st.labelSettings;
 
     if (service_) {
-        (void)service_->applyMutation("Apply Settings", [&](irrigation::core::Project& p) {
-            p.metadata = st.metadata;
-            p.units = st.units;
-            p.workspace = st.workspace;
-            p.autoBackup = st.autoBackup;
-            p.designParameters = st.designParameters;
-            if (!st.layers.empty()) {
-                p.layers = st.layers;
+        const irrigation::core::LabelSettings previousLabels = labelSettings_;
+        labelSettings_ = st.labelSettings;
+        const std::string uiJson = serializeUiSettingsJson().toStdString();
+        const bool uiChanged = uiJson != syncedUiSettingsJson_;
+        const std::string prevProjectJson = syncedProjectUiJson_;
+        const std::string prevUiJson = syncedUiSettingsJson_;
+        if (uiChanged) {
+            syncedProjectUiJson_ = uiJson;
+            syncedUiSettingsJson_ = uiJson;
+        }
+        std::vector<std::string> layerWarnings;
+        const auto* editor = planViewport_ ? planViewport_->geometryEditor() : nullptr;
+        const auto status = service_->applyMutation(
+            "Apply Settings", [&](irrigation::core::Project& p) {
+                p.metadata = st.metadata;
+                p.units = st.units;
+                p.workspace = st.workspace;
+                p.autoBackup = st.autoBackup;
+                p.designParameters = st.designParameters;
+                if (uiChanged) {
+                    p.persistedUiSettingsJson = uiJson;
+                }
+                return mergeSettingsLayers(p, st.layers, editor, layerWarnings);
+            });
+        if (!status.ok()) {
+            labelSettings_ = previousLabels;
+            syncedProjectUiJson_ = prevProjectJson;
+            syncedUiSettingsJson_ = prevUiJson;
+            setError(status.error, formatStatusMessage(status, tr("Failed to apply settings.")));
+        } else if (!layerWarnings.empty()) {
+            QStringList lines;
+            for (const auto& w : layerWarnings) {
+                lines.push_back(QString::fromStdString(w));
             }
-            return irrigation::core::Status::success();
-        });
+            setError(irrigation::core::ErrorCode::ValidationFailed,
+                     tr("Some layer changes were not applied: %1").arg(lines.join(QStringLiteral("; "))));
+        }
     }
 
     if (planViewport_) {
@@ -7793,7 +8534,7 @@ void MainWindow::loadSettingsSheetUiPreferences() {
 
 void MainWindow::saveSettingsSheetUiPreferences() const {
     QSettings s(QStringLiteral("IrrigationApp"), QStringLiteral("IrrigationApp"));
-    s.beginGroup(QStringLiteral("SettingsSheet/UI"));
+    s.beginGroup(kSettingsSheetUiGroup);
     s.setValue(QStringLiteral("fullCrosshairs"), uiPrefs_.fullCrosshairs);
     s.setValue(QStringLiteral("showSnapAperture"), uiPrefs_.showSnapAperture);
     s.setValue(QStringLiteral("showSnapPreview"), uiPrefs_.showSnapPreview);

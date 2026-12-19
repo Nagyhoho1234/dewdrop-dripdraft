@@ -10,6 +10,7 @@
 #include <QMainWindow>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 
 #include "toolbar_customize_dialog.hpp"
 #include "settings_sheet_dialog.hpp"
@@ -185,6 +186,12 @@ public:
     [[nodiscard]] const irrigation::core::IProjectService& projectService() const;
     [[nodiscard]] irrigation::ui::style::ThemeMode themeMode() const;
     [[nodiscard]] CatalogEditorWindow* catalogEditorWindow() const;
+
+    // Recent-files list (QSettings "RecentFiles"), most recent first.
+    [[nodiscard]] static QStringList recentFiles();
+    // Opens a project from the recent list after asking to save unsaved
+    // changes (Cancel keeps the current project). Returns true if opened.
+    bool openRecentProject(const QString& filePath);
 
 signals:
     void errorOccurred(irrigation::core::ErrorCode code, const QString& message);
@@ -388,13 +395,33 @@ private:
     [[nodiscard]] QString serializeUiSettingsJson() const;
     void restoreUiSettingsJson(const std::string& jsonText);
     void syncPersistedUiSettingsToProject();
+    bool commitUiSettingsChange(const QString& undoLabel);
+    void adoptProjectUiSettings();
+    void onProjectContentChanged();
+    void captureHydraulicSnapshot();
     void invalidateHydraulicResults();
+    void resetSessionStateForNewProject();
+    void addRecentFile(const QString& filePath);
+    void confirmUntrustedRasterPaths();
+    [[nodiscard]] QString sessionDisplayName() const;
+    [[nodiscard]] QString lengthUnitSymbolText() const;
     bool maybeSave();
     void setError(irrigation::core::ErrorCode code, const QString& message);
     void clearError();
     void showInteractiveError(const QString& title, const QString& fallbackMessage);
 
+    struct HydraulicStateSnapshot;
+
     std::unique_ptr<irrigation::core::IProjectService> service_;
+    // Hydraulic-relevant project state at the time the design / fitting
+    // results were produced; any later difference invalidates them.
+    std::unique_ptr<HydraulicStateSnapshot> hydraulicSnapshot_;
+    bool suppressHydraulicInvalidation_ = false;
+    // persistedUiSettingsJson as last written to / read from the project and
+    // the serialisation of the in-memory settings at that point.
+    std::string syncedProjectUiJson_;
+    std::string syncedUiSettingsJson_;
+    bool adoptingProjectUiSettings_ = false;
     std::unique_ptr<irrigation::core::IHydraulicDesignEngine> designEngine_;
     std::unique_ptr<irrigation::core::IHydraulicReportGenerator> reportGenerator_;
     std::unique_ptr<irrigation::core::IFittingSelectionEngine> fittingEngine_;

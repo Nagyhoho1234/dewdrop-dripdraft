@@ -20,11 +20,13 @@ TEST_CASE("AC-M11-ARITH: Documented arithmetic label expressions with units, rou
     HydraulicJunctionEntity j1;
     j1.position = {0.0, 0.0};
     j1.elevationM = 10.0;
+    j1.elevationUserSet = true;  // hand-entered (D-R2-1)
     const EntityId j1Id = proj.addEntity(j1);
 
     HydraulicJunctionEntity j2;
     j2.position = {12.5, 0.0};
     j2.elevationM = 12.25;
+    j2.elevationUserSet = true;  // hand-entered (D-R2-1)
     const EntityId j2Id = proj.addEntity(j2);
 
     PipeEntity p;

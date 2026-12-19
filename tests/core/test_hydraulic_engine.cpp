@@ -1439,7 +1439,7 @@ TEST_CASE("Hydraulic engine: interpolateElevations=false keeps tapes flat too") 
     CHECK_NEAR(tapeEnt->hydraulicResult->totalLength3dM, 10.0, 1e-9);
 }
 
-TEST_CASE("Hydraulic engine: no catalog pipe for the zone usage reports an error and clears stale size") {
+TEST_CASE("Hydraulic engine: no catalog pipe for the zone usage fails the run (hard error)") {
     auto proj = makeBaseProject();
     for (auto& p : proj.catalog.pipes) {
         p.base.usageCode = "M";  // nothing usable for 'Z' zone pipes
@@ -1469,20 +1469,62 @@ TEST_CASE("Hydraulic engine: no catalog pipe for the zone usage reports an error
 
     const auto engine = createHydraulicDesignEngine();
     const auto res = engine->runDesign(proj);
-    REQUIRE(res.ok());
+    // An unsizable pipe must not be analysed as a frictionless pipe: the run fails.
+    REQUIRE(!res.ok());
+    CHECK(res.error == ErrorCode::ValidationFailed);
+    CHECK(!res.message.empty());
     bool sawError = false;
-    for (const auto& d : res.value->diagnostics) {
+    for (const auto& d : res.diagnostics) {
         if (d.ruleId == "REQ-PIPE-NO-CANDIDATE" && d.severity == DiagnosticSeverity::Error &&
             d.entityId == pz) {
             sawError = true;
         }
     }
     CHECK(sawError);
-    const auto* pr = findPipeResult(*res.value, pz);
-    REQUIRE(pr != nullptr);
-    CHECK(pr->assignedCatalogPipeId.empty());
+    // Nothing is applied by a failed run.
     const auto& pipeAfter = std::get<PipeEntity>(*proj.findEntity(pz));
-    CHECK(pipeAfter.catalogPipeId.empty());
+    CHECK(!pipeAfter.hydraulicResult.has_value());
+}
+
+TEST_CASE("Hydraulic engine: no catalog pipe for mainline usage fails the run (hard error)") {
+    auto proj = makeBaseProject();
+    for (auto& p : proj.catalog.pipes) {
+        p.base.usageCode = "Z";  // nothing usable for 'M' mainline pipes
+    }
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 30.0;
+    ws.staticHeadM = 30.0;
+    ws.maxFlowLs = 5.0;
+    const EntityId wsId = proj.addEntity(ws);
+
+    ControlValveEntity cv;
+    cv.position = {5.0, 0.0};
+    cv.catalogValveId = "VALVE_25";
+    cv.zoneName = "NoMainPool";
+    const EntityId cvId = proj.addEntity(cv);
+
+    OutletEntity out;
+    out.position = {10.0, 0.0};
+    out.catalogOutletId = "OUT_DP";
+    out.targetPressureM = 15.0;
+    out.flowLh = 360.0;
+    const EntityId outId = proj.addEntity(out);
+
+    const EntityId pm = addPipe(proj, wsId, cvId, true);
+    addPipe(proj, cvId, outId, true);
+
+    const auto res = createHydraulicDesignEngine()->runDesign(proj);
+    REQUIRE(!res.ok());
+    CHECK(res.error == ErrorCode::ValidationFailed);
+    bool sawError = false;
+    for (const auto& d : res.diagnostics) {
+        if (d.ruleId == "REQ-PIPE-NO-CANDIDATE" && d.severity == DiagnosticSeverity::Error &&
+            d.entityId == pm) {
+            sawError = true;
+        }
+    }
+    CHECK(sawError);
 }
 
 TEST_CASE("Hydraulic engine: 40-pipe candidate cap filters invalid items and sorts per §4.1") {

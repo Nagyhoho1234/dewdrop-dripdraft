@@ -182,6 +182,7 @@ TEST_CASE("AC-M9-KEYWORDS: roundToStep and evaluateEntityLabelTemplate cover all
             project.findEntityMutable(at02.midpointJunctionId));
         REQUIRE(junc != nullptr);
         junc->elevationM = 12.5;
+        junc->elevationUserSet = true;  // hand-entered (D-R2-1)
         junc->base.userAttributes = "MidJunc\ntag=J-MID";
     }
 

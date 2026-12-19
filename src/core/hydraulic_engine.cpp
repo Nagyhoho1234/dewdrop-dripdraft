@@ -23,6 +23,7 @@
 #include "irrigation/contracts/network_layout.hpp"
 #include "irrigation/contracts/terrain_areas.hpp"
 #include "irrigation/contracts/number_format.hpp"
+#include "elevation_resolver.hpp"
 
 namespace irrigation::core {
 
@@ -1197,9 +1198,7 @@ public:
                 info.id = uid;
                 info.type = type;
                 info.pos = getHydraulicNodePos(ent);
-                // Elevations come from a single source per run (see the DEC-08
-                // block below): all 0 on a flat run, all terrain-sampled otherwise.
-                // A cached junction elevation is never mixed with z = 0 nodes.
+                // Filled from the shared NodeElevationResolver below (D-R2-1).
                 info.elevationM = 0.0;
                 if (const auto* j = std::get_if<HydraulicJunctionEntity>(&ent)) {
                     info.permanent = j->permanent;
@@ -1228,8 +1227,11 @@ public:
         std::sort(pipeIds.begin(), pipeIds.end());
 
         report.isFlatProject = !hasTerrainEntities;
-        const bool useTerrainElevations =
-            options.interpolateElevations && hasTerrainEntities;
+        // D-R2-1 / DEC-08: one elevation source per run, shared with BOM, reports,
+        // fitting selection and labeling. User-set junction elevations are always
+        // respected; every other node is terrain-sampled (terrain run) or 0 (flat).
+        const NodeElevationResolver elevations(project, options.interpolateElevations);
+        const bool useTerrainElevations = elevations.usesTerrain();
 
         // Water supply count check.
         if (waterSupplyIds.empty()) {
@@ -1671,38 +1673,31 @@ public:
         // Shared terrain engine instance (reuses cached TIN across node & tape sampling).
         const auto terrain = createTerrainEngine();
 
-        // Elevation interpolation (DEC-08). Every node (junctions included) is
-        // sampled from the current terrain so a junction elevation cached by an
-        // earlier run on different terrain is never mixed with fresh samples.
-        if (useTerrainElevations) {
-            for (auto& [nid, info] : nodeInfos) {
-                const ElevationSampleResult sample =
-                    terrain->sampleElevation(project, info.pos);
-                if (sample.outsideSupportedDomain) {
-                    addDiag(diags, DiagnosticSeverity::Warning,
-                            ErrorCode::ValidationFailed, "DEC-08",
-                            sample.warningMessage.empty()
-                                ? "Node elevation is outside supported terrain domain "
-                                  "at " + formatCoord(info.pos) + "."
-                                : sample.warningMessage,
-                            nid, info.pos);
-                    info.elevationM = 0.0;
-                    if (options.applyResultsToProject &&
-                        info.type == EntityType::HydraulicJunction) {
-                        auto* entMut = project.findEntityMutable(nid);
-                        if (entMut != nullptr) {
-                            std::get<HydraulicJunctionEntity>(*entMut).elevationM.reset();
-                        }
-                    }
-                } else if (sample.elevationM.has_value()) {
-                    info.elevationM = *sample.elevationM;
-                    if (options.applyResultsToProject &&
-                        info.type == EntityType::HydraulicJunction) {
-                        auto* entMut = project.findEntityMutable(nid);
-                        if (entMut != nullptr) {
-                            std::get<HydraulicJunctionEntity>(*entMut).elevationM =
-                                *sample.elevationM;
-                        }
+        // Node elevations (D-R2-1, DEC-08) from the shared resolver. A junction
+        // elevation that is not user-set is only a cache: refreshed here from the
+        // terrain (terrain run) or reset to 0 (flat run); user-set ones are kept.
+        for (auto& [nid, info] : nodeInfos) {
+            const ResolvedNodeElevation& resolved = elevations.resolveDetailed(nid);
+            info.elevationM = resolved.elevationM;
+            if (resolved.outsideTerrainDomain) {
+                addDiag(diags, DiagnosticSeverity::Warning,
+                        ErrorCode::ValidationFailed, "DEC-08",
+                        resolved.warningMessage.empty()
+                            ? "Node elevation is outside supported terrain domain "
+                              "at " + formatCoord(info.pos) + "."
+                            : resolved.warningMessage,
+                        nid, info.pos);
+            }
+            if (options.applyResultsToProject && !resolved.userSet &&
+                info.type == EntityType::HydraulicJunction) {
+                auto* entMut = project.findEntityMutable(nid);
+                if (entMut != nullptr) {
+                    auto& junction = std::get<HydraulicJunctionEntity>(*entMut);
+                    junction.elevationUserSet = false;
+                    if (resolved.outsideTerrainDomain) {
+                        junction.elevationM.reset();  // unknown (DEC-08)
+                    } else {
+                        junction.elevationM = resolved.elevationM;
                     }
                 }
             }
@@ -1728,8 +1723,15 @@ public:
                 }
                 return verts3d;
             }
+            // The tape inlet sits on its start node: a user-set node elevation
+            // (D-R2-1) overrides the terrain at the first vertex.
+            const bool inletUserSet = elevations.resolveDetailed(tapeEnt.startNodeId).userSet;
             for (std::size_t vi = 0; vi < tapeEnt.vertices.size(); ++vi) {
                 const auto& vp = tapeEnt.vertices[vi];
+                if (vi == 0 && inletUserSet) {
+                    verts3d.push_back(Point3D{vp.x, vp.y, baseZ});
+                    continue;
+                }
                 const ElevationSampleResult sample = terrain->sampleElevation(project, vp);
                 if (sample.elevationM.has_value()) {
                     verts3d.push_back(Point3D{vp.x, vp.y, *sample.elevationM});
@@ -1762,6 +1764,8 @@ public:
         };
         std::vector<ZoneState> zoneStates;
         zoneStates.reserve(zoneTopologies.size());
+        // Computer-sized pipes with no usable catalog candidate (hard error).
+        std::size_t noCandidatePipeCount = 0;
 
         // Step 1: Zone sizing & required valve pressure.
         for (const auto& zt : zoneTopologies) {
@@ -1938,6 +1942,7 @@ public:
                 } else if (e.computerSized) {
                     e.noCandidate = true;
                     for (const auto& seg : e.segments) {
+                        ++noCandidatePipeCount;
                         addDiag(diags, DiagnosticSeverity::Error,
                                 ErrorCode::ValidationFailed, "REQ-PIPE-NO-CANDIDATE",
                                 std::string("No usable catalog pipe with usage '") +
@@ -2158,6 +2163,7 @@ public:
             } else if (e.computerSized) {
                 e.noCandidate = true;
                 for (const auto& seg : e.segments) {
+                    ++noCandidatePipeCount;
                     addDiag(diags, DiagnosticSeverity::Error,
                             ErrorCode::ValidationFailed, "REQ-PIPE-NO-CANDIDATE",
                             "No usable catalog pipe with usage 'M' is available to "
@@ -2165,6 +2171,18 @@ public:
                             seg.pipeId);
                 }
             }
+        }
+
+        // An unsizable pipe has no diameter: analysing it as frictionless would
+        // report a falsely valid design, so the run fails (nothing is applied).
+        if (noCandidatePipeCount > 0) {
+            report.abortedDueToValidation = true;
+            return Result<HydraulicDesignReport>::failure(
+                ErrorCode::ValidationFailed,
+                "Design stopped: no usable catalog pipe is available to size " +
+                    std::to_string(noCandidatePipeCount) +
+                    " computer-sized pipe(s); check the pipe catalog usage codes.",
+                diags);
         }
 
         const std::size_t numMainEdges = mainGraph.edges.size();

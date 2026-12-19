@@ -26,6 +26,7 @@
 #include "irrigation/contracts/number_format.hpp"
 #include "irrigation/contracts/terrain_areas.hpp"
 #include "irrigation/contracts/units.hpp"
+#include "elevation_resolver.hpp"
 #include "utf8_text.hpp"
 
 namespace irrigation::core {
@@ -227,78 +228,8 @@ void appendDiagnosticNotes(const std::vector<Diagnostic>& diagnostics,
     return "Water Supply";
 }
 
-[[nodiscard]] bool hasTerrainData(const Project& project) {
-    for (const auto& [_, ent] : project.entities) {
-        if (std::holds_alternative<ContourEntity>(ent) ||
-            std::holds_alternative<SpotHeightEntity>(ent)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-[[nodiscard]] std::optional<Point2D> getHydraulicNodePosition(const EntityVariant& ent) {
-    return std::visit(
-        [](const auto& e) -> std::optional<Point2D> {
-            using T = std::decay_t<decltype(e)>;
-            if constexpr (std::is_same_v<T, WaterSupplyEntity> ||
-                          std::is_same_v<T, ControlValveEntity> ||
-                          std::is_same_v<T, OutletEntity> ||
-                          std::is_same_v<T, PumpEntity> ||
-                          std::is_same_v<T, MiscHydraulicEntity> ||
-                          std::is_same_v<T, HydraulicJunctionEntity>) {
-                return e.position;
-            } else {
-                return std::nullopt;
-            }
-        },
-        ent);
-}
-
-class ReportElevationResolver {
-public:
-    explicit ReportElevationResolver(const Project& project)
-        : project_(project), hasTerrain_(hasTerrainData(project)) {}
-
-    double resolve(EntityId nodeId) {
-        if (auto it = cache_.find(nodeId); it != cache_.end()) {
-            return it->second;
-        }
-        const EntityVariant* ent = project_.findEntity(nodeId);
-        if (ent == nullptr) {
-            return 0.0;
-        }
-        double elev = 0.0;
-        if (const auto* j = std::get_if<HydraulicJunctionEntity>(ent)) {
-            if (j->elevationM.has_value()) {
-                elev = *j->elevationM;
-                cache_.emplace(nodeId, elev);
-                return elev;
-            }
-        }
-        if (hasTerrain_) {
-            const auto pos = getHydraulicNodePosition(*ent);
-            if (pos.has_value()) {
-                if (!terrain_) {
-                    terrain_ = createTerrainEngine();
-                }
-                const ElevationSampleResult sample =
-                    terrain_->sampleElevation(project_, *pos);
-                if (!sample.outsideSupportedDomain && sample.elevationM.has_value()) {
-                    elev = *sample.elevationM;
-                }
-            }
-        }
-        cache_.emplace(nodeId, elev);
-        return elev;
-    }
-
-private:
-    const Project& project_;
-    bool hasTerrain_ = false;
-    std::unique_ptr<ITerrainEngine> terrain_;
-    std::unordered_map<EntityId, double> cache_;
-};
+// D-R2-1: report node elevations use the shared node elevation resolver.
+using ReportElevationResolver = NodeElevationResolver;
 
 [[nodiscard]] double resolveZoneFlowLs(const ZoneDesignSummary& zone) {
     if (zone.totalFlowLs != 0.0 || zone.totalFlowLh == 0.0) {

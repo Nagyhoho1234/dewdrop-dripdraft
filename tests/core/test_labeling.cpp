@@ -128,11 +128,13 @@ TEST_CASE("Label template evaluates keywords, rounding modifiers, and defers ari
     HydraulicJunctionEntity j1;
     j1.position = {0.0, 0.0};
     j1.elevationM = 10.0;
+    j1.elevationUserSet = true;  // hand-entered (D-R2-1)
     const EntityId j1Id = proj.addEntity(j1);
 
     HydraulicJunctionEntity j2;
     j2.position = {12.34, 0.0};
     j2.elevationM = 13.0;
+    j2.elevationUserSet = true;  // hand-entered (D-R2-1)
     const EntityId j2Id = proj.addEntity(j2);
 
     PipeEntity pipe;
@@ -409,11 +411,13 @@ TEST_CASE("Labeling supports bracketed keyword arithmetic, pre-round offsets, an
     HydraulicJunctionEntity j1;
     j1.position = {0.0, 0.0};
     j1.elevationM = 10.0;
+    j1.elevationUserSet = true;  // hand-entered (D-R2-1)
     const EntityId j1Id = proj.addEntity(j1);
 
     HydraulicJunctionEntity j2;
     j2.position = {1.2344, 0.0};
     j2.elevationM = 10.0;
+    j2.elevationUserSet = true;  // hand-entered (D-R2-1)
     const EntityId j2Id = proj.addEntity(j2);
 
     PipeEntity pipe;

@@ -172,8 +172,14 @@ void GotoCoordsDialog::onXTextEdited(const QString& text) {
         units_.distance);
     QSignalBlocker bx(xEdit_);
     QSignalBlocker by(yEdit_);
-    xEdit_->setText(numberLocale().toString(dispX, 'g', 10));
-    yEdit_->setText(numberLocale().toString(dispY, 'g', 10));
+    // Written back in the core display format (ASCII '-', display decimal
+    // separator) so the text always re-parses; QLocale may emit U+2212 (sv, fi).
+    const auto displayText = [](double v) {
+        return QString::fromStdString(irrigation::core::localizeDecimalPoint(
+            QString::number(v, 'g', 10).toStdString()));
+    };
+    xEdit_->setText(displayText(dispX));
+    yEdit_->setText(displayText(dispY));
 }
 
 void GotoCoordsDialog::onAcceptClicked() {
@@ -713,10 +719,16 @@ EntityPropertiesDialog::EntityPropertiesDialog(
     } else if (const auto* hj = std::get_if<irrigation::core::HydraulicJunctionEntity>(ent)) {
         auto* box = new QGroupBox(tr("Hydraulic Junction Properties"), this);
         auto* form = new QFormLayout(box);
+        // D-R2-1: checked = hand-entered elevation (always respected); unchecked =
+        // automatic (terrain-sampled or 0 on each design run).
+        const bool userElevation = irrigation::core::hasUserJunctionElevation(*hj);
         flagCheck1_ = new QCheckBox(tr("Override elevation"), box);
-        flagCheck1_->setChecked(hj->elevationM.has_value());
+        flagCheck1_->setObjectName(QStringLiteral("entityHjElevationOverrideCheck"));
+        flagCheck1_->setToolTip(tr("Unchecked: the elevation is taken from the terrain "
+                                   "(or 0 without terrain) on every design run."));
+        flagCheck1_->setChecked(userElevation);
         doubleSpin1_ = makeSpin(-1e5, 1e5, toDistDisp(hj->elevationM.value_or(0.0)), 3, dSym, QStringLiteral("entityHjElevationSpin"), box);
-        doubleSpin1_->setEnabled(hj->elevationM.has_value());
+        doubleSpin1_->setEnabled(userElevation);
         connect(flagCheck1_, &QCheckBox::toggled, doubleSpin1_, &QWidget::setEnabled);
         flagCheck2_ = new QCheckBox(tr("Permanent junction"), box);
         flagCheck2_->setChecked(hj->permanent);
@@ -1084,11 +1096,12 @@ void EntityPropertiesDialog::onAcceptClicked() {
                 if (chg(doubleSpin2_)) mh->orientationDeg = doubleSpin2_->value();
             } else if (auto* hj = std::get_if<irrigation::core::HydraulicJunctionEntity>(ent)) {
                 if (flagCheck1_->isChecked()) {
-                    if (chg(doubleSpin1_) || !hj->elevationM.has_value()) {
-                        hj->elevationM = fromDistDisp(doubleSpin1_->value());
+                    if (chg(doubleSpin1_) || !irrigation::core::hasUserJunctionElevation(*hj)) {
+                        irrigation::core::setUserJunctionElevation(
+                            *hj, fromDistDisp(doubleSpin1_->value()));
                     }
-                } else {
-                    hj->elevationM.reset();
+                } else if (hj->elevationUserSet) {
+                    irrigation::core::clearUserJunctionElevation(*hj);  // back to automatic
                 }
                 hj->permanent = flagCheck2_->isChecked();
                 if (chg(doubleSpin2_)) hj->orientationDeg = doubleSpin2_->value();

@@ -26,6 +26,7 @@
 #include "irrigation/contracts/layers.hpp"
 #include "irrigation/contracts/number_format.hpp"
 #include "irrigation/contracts/units.hpp"
+#include "elevation_resolver.hpp"
 
 namespace irrigation::core {
 
@@ -254,19 +255,14 @@ std::optional<double> getNodeElevationM(const Project& project, EntityId nodeId)
     if (!ent) {
         return std::nullopt;
     }
-    return std::visit(
-        [](const auto& e) -> std::optional<double> {
-            using T = std::decay_t<decltype(e)>;
-            if constexpr (std::is_same_v<T, HydraulicJunctionEntity>) {
-                return e.elevationM;
-            } else if constexpr (std::is_same_v<T, SpotHeightEntity> ||
-                                 std::is_same_v<T, ContourEntity>) {
-                return e.heightM;
-            } else {
-                return std::nullopt;
-            }
-        },
-        *ent);
+    if (const auto* spot = std::get_if<SpotHeightEntity>(ent)) {
+        return spot->heightM;
+    }
+    if (const auto* contour = std::get_if<ContourEntity>(ent)) {
+        return contour->heightM;
+    }
+    // D-R2-1: hydraulic nodes use the shared resolver (user-set / terrain / flat).
+    return NodeElevationResolver(project).resolve(nodeId);
 }
 
 struct PipeGeometryInfo {
@@ -721,8 +717,8 @@ EntityLabelData buildEntityLabelData(const Project& project,
             data.hyPressM = *misc->targetDownstreamPressureM;
             data.hyPabsM = *misc->targetDownstreamPressureM;
         }
-    } else if (const auto* junc = std::get_if<HydraulicJunctionEntity>(ent)) {
-        data.elevM = junc->elevationM.value_or(0.0);
+    } else if (std::holds_alternative<HydraulicJunctionEntity>(*ent)) {
+        data.elevM = NodeElevationResolver(project).resolve(entityId);  // D-R2-1
         data.name = "J" + std::to_string(entityId);
     } else if (const auto* area = std::get_if<IrrigationAreaEntity>(ent)) {
         data.name = area->name;

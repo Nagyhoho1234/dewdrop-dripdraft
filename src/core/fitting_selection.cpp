@@ -23,6 +23,7 @@
 #include "irrigation/contracts/catalog.hpp"
 #include "irrigation/contracts/hydraulics_models.hpp"
 #include "irrigation/contracts/number_format.hpp"
+#include "elevation_resolver.hpp"
 
 namespace irrigation::core {
 
@@ -158,11 +159,9 @@ constexpr double kFallbackMaxAngleDeg = 5.0;
         entity);
 }
 
-[[nodiscard]] double getNodeElevation(const EntityVariant& entity) {
-    if (const auto* j = std::get_if<HydraulicJunctionEntity>(&entity)) {
-        return j->elevationM.value_or(0.0);
-    }
-    return 0.0;
+// D-R2-1: the shared node elevation resolver (user-set / terrain / flat).
+[[nodiscard]] double getNodeElevation(const Project& project, EntityId nodeId) {
+    return NodeElevationResolver(project).resolve(nodeId);
 }
 
 [[nodiscard]] std::string formatEntityType(EntityType type) {
@@ -1017,7 +1016,8 @@ int stripCollinearJunctions(Project& project) {
                 if (mutA->hydraulicResult.has_value()) {
                     const double dx = posB.x - posA.x;
                     const double dy = posB.y - posA.y;
-                    const double dz = getNodeElevation(*entB) - getNodeElevation(*entA);
+                    const double dz =
+                        getNodeElevation(project, otherB) - getNodeElevation(project, otherA);
                     mutA->hydraulicResult->length2dM = std::hypot(dx, dy);
                     mutA->hydraulicResult->length3dM = std::sqrt(dx * dx + dy * dy + dz * dz);
                 }

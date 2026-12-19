@@ -24,6 +24,7 @@
 
 #include "irrigation/contracts/layers.hpp"
 #include "irrigation/contracts/network_layout.hpp"
+#include "utf8_text.hpp"
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -217,13 +218,30 @@ int colorToAci(const ColorRgba& c) {
     return bestAci;
 }
 
+// Truncates to at most maxBytes without splitting a multi-byte UTF-8 sequence.
+std::string truncateUtf8Bytes(const std::string& s, std::size_t maxBytes) {
+    if (s.size() <= maxBytes) {
+        return s;
+    }
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const std::size_t n = utf8::validSequenceLength(s, i);
+        const std::size_t step = n == 0 ? 1 : n;
+        if (i + step > maxBytes) {
+            break;
+        }
+        i += step;
+    }
+    return s.substr(0, i);
+}
+
 std::string ensureLayer(Project& project,
                         const std::string& requestedName,
                         const std::string& fallbackName,
                         EntityType type) {
-    std::string layerName = trimAscii(requestedName);
+    std::string layerName = utf8::sanitizeUtf8(trimAscii(requestedName));
     if (layerName.empty()) {
-        layerName = trimAscii(fallbackName);
+        layerName = utf8::sanitizeUtf8(trimAscii(fallbackName));
     }
     if (layerName.empty()) {
         layerName = defaultLayerForEntityType(type);
@@ -317,7 +335,7 @@ Status atomicWriteBytes(const std::filesystem::path& targetPath,
     }
     if (isFileReadOnlyOnDisk(targetPath)) {
         return Status::failure(ErrorCode::ReadOnlyFile,
-                               "Target file is read-only: " + targetPath.string());
+                               "Target file is read-only: " + utf8::pathToUtf8(targetPath));
     }
     std::error_code ec;
     if (targetPath.has_parent_path()) {
@@ -335,7 +353,7 @@ Status atomicWriteBytes(const std::filesystem::path& targetPath,
         std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) {
             return Status::failure(ErrorCode::IoError,
-                                   "Failed to open temporary file for write: " + tmpPath.string());
+                                   "Failed to open temporary file for write: " + utf8::pathToUtf8(tmpPath));
         }
         ofs.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
         ofs.flush();
@@ -343,7 +361,7 @@ Status atomicWriteBytes(const std::filesystem::path& targetPath,
             ofs.close();
             std::filesystem::remove(tmpPath, ec);
             return Status::failure(ErrorCode::IoError,
-                                   "Failed while writing temporary file: " + tmpPath.string());
+                                   "Failed while writing temporary file: " + utf8::pathToUtf8(tmpPath));
         }
     }
 
@@ -409,13 +427,27 @@ struct CoordTransformer {
 
     Point2D transform(double rawX, double rawY) {
         if (settings.isGeographicLatLon) {
+            // Out-of-range geographic coordinates become NaN; the post-import sanitizer drops
+            // those entities with a diagnostic (so no NaN ever reaches the project).
+            if (!std::isfinite(rawX) || !std::isfinite(rawY) ||
+                std::abs(rawY) > 90.0 || std::abs(rawX) > 180.0) {
+                const double nan = std::numeric_limits<double>::quiet_NaN();
+                return Point2D{nan, nan};
+            }
             const int forced = utmZoneUsed > 0 ? utmZoneUsed : settings.forcedUtmZone;
             const UtmPoint u = projectWgs84LatLonToUtm(rawY, rawX, forced);
             if (utmZoneUsed == 0) {
                 utmZoneUsed = u.zone;
                 utmNorthernHemisphere = u.northernHemisphere;
             }
-            return Point2D{u.eastingM, u.northingM};
+            // The zone AND the hemisphere (false northing) are fixed by the first point;
+            // later points across the equator continue the same northing convention
+            // instead of jumping by 10,000 km.
+            double northing = u.northingM;
+            if (u.northernHemisphere != utmNorthernHemisphere) {
+                northing += utmNorthernHemisphere ? -10000000.0 : 10000000.0;
+            }
+            return Point2D{u.eastingM, northing};
         }
         return Point2D{
             convertLength(rawX, settings.sourceUnit, LengthUnit::Meter),
@@ -437,7 +469,7 @@ std::filesystem::path findSiblingFileCaseInsensitive(
     std::error_code ec;
     const std::filesystem::path parent =
         primaryPath.has_parent_path() ? primaryPath.parent_path() : std::filesystem::path(".");
-    const std::string stemLower = toLowerAscii(primaryPath.stem().string());
+    const std::string stemLower = toLowerAscii(utf8::pathToUtf8(primaryPath.stem()));
     if (!std::filesystem::exists(parent, ec) || ec) {
         return {};
     }
@@ -445,8 +477,8 @@ std::filesystem::path findSiblingFileCaseInsensitive(
         if (ec || !entry.is_regular_file()) {
             continue;
         }
-        const std::string entryStem = toLowerAscii(entry.path().stem().string());
-        const std::string entryExt = toLowerAscii(entry.path().extension().string());
+        const std::string entryStem = toLowerAscii(utf8::pathToUtf8(entry.path().stem()));
+        const std::string entryExt = toLowerAscii(utf8::pathToUtf8(entry.path().extension()));
         if (entryStem == stemLower && entryExt == targetExtLower) {
             return entry.path();
         }
@@ -545,15 +577,27 @@ struct DbfFieldDesc {
 struct DbfTable {
     std::vector<DbfFieldDesc> fields;
     std::vector<std::unordered_map<std::string, std::string>> records;
+    std::string error;  // non-empty: the file was rejected (records/fields are empty)
 };
 
-DbfTable readDbfFile(const std::filesystem::path& dbfPath) {
+// Reads a .dbf attribute table. Only the columns named in `wantedKeys` (upper-case) are
+// kept per record, so memory is bounded by the file size even for hostile headers.
+// A structurally invalid table (zero-length/duplicate fields, fields wider than the record,
+// too many fields) is rejected with `error` set instead of allocating from header claims.
+DbfTable readDbfFile(const std::filesystem::path& dbfPath,
+                     const std::unordered_set<std::string>& wantedKeys) {
+    constexpr std::size_t kMaxFields = 255;
     DbfTable table;
     if (dbfPath.empty()) {
         return table;
     }
     std::string bytes;
-    if (!readAllBytes(dbfPath, bytes) || bytes.size() < 32) {
+    if (!readAllBytes(dbfPath, bytes)) {
+        table.error = "DBF file could not be read.";
+        return table;
+    }
+    if (bytes.size() < 32) {
+        table.error = "DBF file is shorter than its 32-byte header.";
         return table;
     }
     const auto* raw = reinterpret_cast<const unsigned char*>(bytes.data());
@@ -561,10 +605,13 @@ DbfTable readDbfFile(const std::filesystem::path& dbfPath) {
     const std::uint16_t headerSize = readLeU16(raw + 8);
     const std::uint16_t recordSize = readLeU16(raw + 10);
     if (headerSize < 32 || recordSize < 1 || headerSize > bytes.size()) {
+        table.error = "DBF header is inconsistent (header/record size).";
         return table;
     }
 
     std::size_t pos = 32;
+    std::size_t totalFieldBytes = 0;
+    std::unordered_set<std::string> seen;
     while (pos + 32 <= headerSize && raw[pos] != 0x0D) {
         DbfFieldDesc fd;
         fd.nameUpper = toUpperAscii(
@@ -572,30 +619,40 @@ DbfTable readDbfFile(const std::filesystem::path& dbfPath) {
         fd.type = static_cast<char>(raw[pos + 11]);
         fd.length = raw[pos + 16];
         fd.decimals = raw[pos + 17];
+        if (fd.length == 0 || fd.nameUpper.empty() || !seen.insert(fd.nameUpper).second) {
+            table.fields.clear();
+            table.error = "DBF contains zero-length, unnamed or duplicate fields.";
+            return table;
+        }
+        totalFieldBytes += fd.length;
+        if (table.fields.size() >= kMaxFields || 1 + totalFieldBytes > recordSize) {
+            table.fields.clear();
+            table.error = "DBF field definitions exceed the record size or the field limit.";
+            return table;
+        }
         table.fields.push_back(std::move(fd));
         pos += 32;
     }
 
+    // Never trust the header record count: cap it by what the file can actually hold.
+    const std::size_t available = (bytes.size() - headerSize) / recordSize;
+    const std::size_t count = std::min<std::size_t>(numRecords, available);
+    table.records.reserve(count);
     std::size_t recPos = headerSize;
-    for (std::uint32_t r = 0; r < numRecords; ++r) {
-        if (recPos + recordSize > bytes.size()) {
-            break;
-        }
+    for (std::size_t r = 0; r < count; ++r) {
         const unsigned char delFlag = raw[recPos];
         std::unordered_map<std::string, std::string> row;
         if (delFlag != '*') {
             std::size_t fPos = recPos + 1;
             for (const auto& fd : table.fields) {
-                if (fPos + fd.length <= recPos + recordSize) {
-                    row[fd.nameUpper] = trimAscii(std::string_view(
-                        reinterpret_cast<const char*>(raw + fPos), fd.length));
+                if (wantedKeys.contains(fd.nameUpper)) {
+                    row[fd.nameUpper] = utf8::sanitizeUtf8(trimAscii(std::string_view(
+                        reinterpret_cast<const char*>(raw + fPos), fd.length)));
                 }
                 fPos += fd.length;
             }
-            table.records.push_back(std::move(row));
-        } else {
-            table.records.push_back({});
         }
+        table.records.push_back(std::move(row));
         recPos += recordSize;
     }
     return table;
@@ -644,8 +701,8 @@ std::string buildDbfBytes(const std::vector<std::tuple<std::string, double, std:
         buf.push_back(' ');  // Active record marker
 
         std::string layerField(kLayerLen, ' ');
-        const std::size_t ll = std::min<std::size_t>(layer.size(), kLayerLen);
-        layerField.replace(0, ll, layer.data(), ll);
+        const std::string layerCut = truncateUtf8Bytes(layer, kLayerLen);
+        layerField.replace(0, layerCut.size(), layerCut);
         buf.append(layerField);
 
         std::ostringstream oss;
@@ -660,12 +717,29 @@ std::string buildDbfBytes(const std::vector<std::tuple<std::string, double, std:
         buf.append(elevField);
 
         std::string labelField(kLabelLen, ' ');
-        const std::size_t lblLen = std::min<std::size_t>(label.size(), kLabelLen);
-        labelField.replace(0, lblLen, label.data(), lblLen);
+        const std::string labelCut = truncateUtf8Bytes(label, kLabelLen);
+        labelField.replace(0, labelCut.size(), labelCut);
         buf.append(labelField);
     }
     buf.push_back(0x1A);  // EOF marker
     return buf;
+}
+
+// Elevation sentinel: values at or below -10,000 (source units) mean "no elevation" in CSV/SHP
+// contour imports (METHODS_AND_ALGORITHMS section 5).
+constexpr double kNoElevationSentinel = -10000.0;
+
+void addNoElevationDiagnostic(VectorImportResult& result, int skipped) {
+    if (skipped <= 0) {
+        return;
+    }
+    Diagnostic d;
+    d.severity = DiagnosticSeverity::Warning;
+    d.code = ErrorCode::Ok;
+    d.ruleId = "IMPORT-NO-ELEVATION";
+    d.message = std::to_string(skipped) +
+                " feature(s) with no elevation (value <= -10,000) were skipped.";
+    result.diagnostics.push_back(std::move(d));
 }
 
 // ---------- ASCII DXF Import ----------
@@ -692,13 +766,84 @@ struct DxfEntityRecord {
     std::string text;
     std::string styleName;
     std::vector<Point3D> vertices;
+    std::vector<double> bulges;  // parallel to vertices (DXF code 42)
+    double normalZ = 1.0;        // extrusion direction Z (DXF code 230)
 };
 
+// Expands bulge segments (DXF 42: tan(sweep/4)) into chord approximations (<= 5 degrees each).
+std::vector<Point3D> expandBulges(const std::vector<Point3D>& v,
+                                  const std::vector<double>& bulges,
+                                  bool closed) {
+    bool any = false;
+    for (double b : bulges) {
+        if (b != 0.0 && std::isfinite(b)) {
+            any = true;
+            break;
+        }
+    }
+    if (!any || v.size() < 2) {
+        return v;
+    }
+    std::vector<Point3D> out;
+    const std::size_t n = v.size();
+    const std::size_t segCount = closed ? n : n - 1;
+    for (std::size_t i = 0; i < segCount; ++i) {
+        const Point3D& p0 = v[i];
+        const Point3D& p1 = v[(i + 1) % n];
+        out.push_back(p0);
+        const double b = i < bulges.size() ? bulges[i] : 0.0;
+        const double chord = std::hypot(p1.x - p0.x, p1.y - p0.y);
+        if (b == 0.0 || !std::isfinite(b) || chord < 1e-12) {
+            continue;
+        }
+        const double theta = 4.0 * std::atan(b);  // signed included angle, |theta| < 2*pi
+        const double radius = chord / (2.0 * std::abs(std::sin(theta / 2.0)));
+        const double alpha = std::atan2(p1.y - p0.y, p1.x - p0.x);
+        const double toCenter = alpha + (theta >= 0.0 ? 1.0 : -1.0) * (kPi / 2.0) - theta / 2.0;
+        const double cx = p0.x + radius * std::cos(toCenter);
+        const double cy = p0.y + radius * std::sin(toCenter);
+        const double phi0 = std::atan2(p0.y - cy, p0.x - cx);
+        const int steps = std::clamp(
+            static_cast<int>(std::ceil(std::abs(theta) / (5.0 * kDegToRad))), 1, 72);
+        for (int k = 1; k < steps; ++k) {
+            const double a = phi0 + theta * static_cast<double>(k) / static_cast<double>(steps);
+            out.push_back(Point3D{cx + radius * std::cos(a), cy + radius * std::sin(a), p0.z});
+        }
+    }
+    if (!closed) {
+        out.push_back(v.back());
+    }
+    return out;
+}
+
 void finalizeDxfEntity(Project& project,
-                       const DxfEntityRecord& rec,
+                       const DxfEntityRecord& recIn,
                        const ImportExportSettings& settings,
                        CoordTransformer& xf,
                        VectorImportResult& result) {
+    DxfEntityRecord rec = recIn;
+    // Extrusion normal (0,0,-1): the entity's OCS is mirrored about the Y axis (arbitrary
+    // axis algorithm: Ax = (-1,0,0)). Convert to WCS so arcs/circles/polylines are not mirrored.
+    const std::string extType = toUpperAscii(rec.type);
+    if (rec.normalZ < 0.0 &&
+        (extType == "ARC" || extType == "CIRCLE" || extType == "LWPOLYLINE" ||
+         extType == "POLYLINE")) {
+        const std::string& t = extType;
+        rec.x1 = -rec.x1;
+        if (t == "ARC") {
+            const double s0 = rec.startAngle;
+            rec.startAngle = 180.0 - rec.endAngle;
+            rec.endAngle = 180.0 - s0;
+        }
+        if (t == "LWPOLYLINE" || t == "POLYLINE") {
+            for (auto& v : rec.vertices) {
+                v.x = -v.x;
+            }
+            for (auto& b : rec.bulges) {
+                b = -b;
+            }
+        }
+    }
     const std::string fallbackLayer =
         settings.importAsContours
             ? builtInLayerName(BuiltInLayerId::Elevations)
@@ -713,7 +858,7 @@ void finalizeDxfEntity(Project& project,
             SpotHeightEntity sh;
             sh.base.layer = ensureLayer(project, rec.layer, fallbackLayer, EntityType::SpotHeight);
             sh.position = pt;
-            sh.heightM = (std::abs(rec.z1) > 1e-12) ? z : settings.defaultContourHeightM;
+            sh.heightM = (std::abs(rec.z1) > 1e-12) ? z : xf.transformElevation(settings.defaultContourHeightM);
             const EntityId id = project.addEntity(sh);
             result.createdEntityIds.push_back(id);
             ++result.entitiesImported;
@@ -736,7 +881,7 @@ void finalizeDxfEntity(Project& project,
             ContourEntity c;
             c.base.layer = ensureLayer(project, rec.layer, fallbackLayer, EntityType::Contour);
             c.vertices = {p1, p2};
-            c.heightM = (std::abs(rec.z1) > 1e-12) ? z : settings.defaultContourHeightM;
+            c.heightM = (std::abs(rec.z1) > 1e-12) ? z : xf.transformElevation(settings.defaultContourHeightM);
             const EntityId id = project.addEntity(c);
             result.createdEntityIds.push_back(id);
             ++result.entitiesImported;
@@ -757,18 +902,19 @@ void finalizeDxfEntity(Project& project,
         }
         const bool closed = (rec.flags & 1) != 0;
         const double rawZ = rec.hasElev ? rec.elev : rec.vertices.front().z;
+        const std::vector<Point3D> verts = expandBulges(rec.vertices, rec.bulges, closed);
         const double z = xf.transformElevation(rawZ);
         if (settings.importAsContours) {
             ContourEntity c;
             c.base.layer = ensureLayer(project, rec.layer, fallbackLayer, EntityType::Contour);
-            c.vertices.reserve(rec.vertices.size());
-            for (const auto& v : rec.vertices) {
+            c.vertices.reserve(verts.size());
+            for (const auto& v : verts) {
                 c.vertices.push_back(xf.transform(v.x, v.y));
             }
             if (closed && c.vertices.size() >= 3) {
                 c.vertices.push_back(c.vertices.front());
             }
-            c.heightM = (rec.hasElev || std::abs(rawZ) > 1e-12) ? z : settings.defaultContourHeightM;
+            c.heightM = (rec.hasElev || std::abs(rawZ) > 1e-12) ? z : xf.transformElevation(settings.defaultContourHeightM);
             const EntityId id = project.addEntity(c);
             result.createdEntityIds.push_back(id);
             ++result.entitiesImported;
@@ -779,8 +925,8 @@ void finalizeDxfEntity(Project& project,
             g.kind = GeometricPrimitiveKind::Polyline;
             g.closed = closed;
             g.color = col;
-            g.points.reserve(rec.vertices.size());
-            for (const auto& v : rec.vertices) {
+            g.points.reserve(verts.size());
+            for (const auto& v : verts) {
                 g.points.push_back(xf.transform(v.x, v.y));
             }
             const EntityId id = project.addEntity(g);
@@ -788,6 +934,17 @@ void finalizeDxfEntity(Project& project,
             ++result.entitiesImported;
         }
     } else if (upperType == "CIRCLE") {
+        if (!std::isfinite(rec.x1) || !std::isfinite(rec.y1) ||
+            !std::isfinite(rec.radius) || rec.radius <= 0.0) {
+            Diagnostic d;
+            d.severity = DiagnosticSeverity::Warning;
+            d.code = ErrorCode::InvalidArgument;
+            d.ruleId = "DXF-CIRCLE-INVALID";
+            d.message = "Skipped malformed DXF CIRCLE entity on layer '" + rec.layer +
+                        "': non-finite coordinate or non-positive radius.";
+            result.diagnostics.push_back(std::move(d));
+            return;
+        }
         GeometricPrimitiveEntity g;
         g.base.layer = ensureLayer(project, rec.layer, fallbackLayer, EntityType::GeometricPrimitive);
         g.kind = GeometricPrimitiveKind::Circle;
@@ -925,13 +1082,23 @@ Result<VectorImportResult> importDxf(Project& project,
     Point3D pendingLwPt{0.0, 0.0, 0.0};
     bool hasPendingLwX = false;
     Point3D pendingVertex{0.0, 0.0, 0.0};
+    double pendingVertexBulge = 0.0;
     bool hasPendingVertex = false;
 
     auto flushPendingLw = [&]() {
         if (hasPendingLwX) {
             current.vertices.push_back(pendingLwPt);
+            current.bulges.push_back(0.0);
             hasPendingLwX = false;
         }
+    };
+    auto pushPendingVertex = [&]() {
+        if (hasPendingVertex) {
+            current.vertices.push_back(pendingVertex);
+            current.bulges.push_back(pendingVertexBulge);
+            hasPendingVertex = false;
+        }
+        pendingVertexBulge = 0.0;
     };
 
     auto flushCurrent = [&]() {
@@ -975,24 +1142,24 @@ Result<VectorImportResult> importDxf(Project& project,
             if (sectionName == "ENTITIES") {
                 if (inPolyline) {
                     if (kw == "VERTEX") {
-                        if (hasPendingVertex) {
-                            current.vertices.push_back(pendingVertex);
-                        }
+                        pushPendingVertex();
                         pendingVertex = Point3D{0.0, 0.0, current.elev};
                         hasPendingVertex = true;
                         inVertex = true;
                         continue;
                     }
                     if (kw == "SEQEND") {
-                        if (hasPendingVertex) {
-                            current.vertices.push_back(pendingVertex);
-                            hasPendingVertex = false;
-                        }
+                        pushPendingVertex();
                         inVertex = false;
                         inPolyline = false;
                         flushCurrent();
                         continue;
                     }
+                    // POLYLINE without SEQEND: close it here so its state cannot leak
+                    // into the following entity.
+                    pushPendingVertex();
+                    inVertex = false;
+                    inPolyline = false;
                 }
                 flushCurrent();
                 if (kw == "POLYLINE") {
@@ -1029,6 +1196,8 @@ Result<VectorImportResult> importDxf(Project& project,
                 pendingVertex.y = v;
             } else if (pair.code == 30 && parseDoubleStrict(pair.value, v)) {
                 pendingVertex.z = v;
+            } else if (pair.code == 42 && parseDoubleStrict(pair.value, v)) {
+                pendingVertexBulge = v;
             }
             continue;
         }
@@ -1128,6 +1297,17 @@ Result<VectorImportResult> importDxf(Project& project,
                     current.startAngle = std::numeric_limits<double>::quiet_NaN();
                 }
                 break;
+            case 42:
+                if (upperType == "LWPOLYLINE" && !current.bulges.empty() &&
+                    parseDoubleStrict(pair.value, dv)) {
+                    current.bulges.back() = dv;
+                }
+                break;
+            case 230:
+                if (parseDoubleStrict(pair.value, dv)) {
+                    current.normalZ = dv;
+                }
+                break;
             case 51:
                 if (parseDoubleStrict(pair.value, dv)) {
                     current.endAngle = dv;
@@ -1164,6 +1344,33 @@ Result<VectorImportResult> importDxf(Project& project,
 
 // ---------- ASCII DXF Export ----------
 
+// DXF group values are single lines: control characters would corrupt the file.
+std::string dxfText(const std::string& v) {
+    std::string out = utf8::sanitizeUtf8(v);
+    for (char& ch : out) {
+        if (static_cast<unsigned char>(ch) < 0x20) {
+            ch = ' ';
+        }
+    }
+    return out;
+}
+
+// Layer / block / style names additionally may not contain < > / \ " : ; ? * | = `
+std::string dxfName(const std::string& v) {
+    std::string out = dxfText(v);
+    for (char& ch : out) {
+        switch (ch) {
+            case '<': case '>': case '/': case '\\': case '"': case ':':
+            case ';': case '?': case '*': case '|': case '=': case '`':
+                ch = '_';
+                break;
+            default:
+                break;
+        }
+    }
+    return out;
+}
+
 std::string buildDxfBytes(const Project& project, const VectorExportOptions& options) {
     const auto visibleSet = buildVisibleLayerSet(project);
     auto conv = [&](double m) -> double {
@@ -1191,7 +1398,7 @@ std::string buildDxfBytes(const Project& project, const VectorExportOptions& opt
         if (options.visibleLayersOnly && !layer.show) {
             continue;
         }
-        oss << "0\nLAYER\n2\n" << layer.name << "\n70\n0\n62\n"
+        oss << "0\nLAYER\n2\n" << dxfName(layer.name) << "\n70\n0\n62\n"
             << colorToAci(layer.color) << "\n6\nCONTINUOUS\n";
     }
     oss << "0\nENDTAB\n0\nENDSEC\n";
@@ -1243,8 +1450,8 @@ std::string buildDxfBytes(const Project& project, const VectorExportOptions& opt
         if (!isLayerExportable(project, visibleSet, base.layer, options.visibleLayersOnly)) {
             continue;
         }
-        const std::string layer =
-            base.layer.empty() ? defaultLayerForEntityType(getEntityType(ent)) : base.layer;
+        const std::string layer = dxfName(
+            base.layer.empty() ? defaultLayerForEntityType(getEntityType(ent)) : base.layer);
 
         std::visit(
             [&](const auto& e) {
@@ -1276,13 +1483,13 @@ std::string buildDxfBytes(const Project& project, const VectorExportOptions& opt
                             << "\n20\n" << formatDxfReal(conv(e.points[0].y))
                             << "\n30\n0.0\n40\n" << formatDxfReal(conv(e.textHeightM))
                             << "\n50\n" << formatDxfReal(e.rotationDeg)
-                            << "\n1\n" << e.text << "\n";
+                            << "\n1\n" << dxfText(e.text) << "\n";
                         if (!e.styleName.empty()) {
-                            oss << "7\n" << e.styleName << "\n";
+                            oss << "7\n" << dxfName(e.styleName) << "\n";
                         }
                     } else if (e.kind == GeometricPrimitiveKind::Symbol && !e.points.empty()) {
                         oss << "0\nINSERT\n8\n" << layer << "\n62\n" << aci
-                            << "\n2\n" << (e.styleName.empty() ? std::string("SYMBOL") : e.styleName)
+                            << "\n2\n" << (e.styleName.empty() ? std::string("SYMBOL") : dxfName(e.styleName))
                             << "\n10\n" << formatDxfReal(conv(e.points[0].x))
                             << "\n20\n" << formatDxfReal(conv(e.points[0].y))
                             << "\n30\n0.0\n50\n" << formatDxfReal(e.rotationDeg) << "\n";
@@ -1325,17 +1532,31 @@ std::string buildDxfBytes(const Project& project, const VectorExportOptions& opt
 
 // ---------- CSV / TXT / XYZ Import & Export ----------
 
+// Delimiter priority: ';' (a European spreadsheet export, where ',' is the decimal mark),
+// then TAB, then ',', else whitespace.
 char detectDelimiter(std::string_view line) {
-    if (line.find(',') != std::string_view::npos) {
-        return ',';
+    if (line.find(';') != std::string_view::npos) {
+        return ';';
     }
     if (line.find('\t') != std::string_view::npos) {
         return '\t';
     }
-    if (line.find(';') != std::string_view::npos) {
-        return ';';
+    if (line.find(',') != std::string_view::npos) {
+        return ',';
     }
     return ' ';
+}
+
+// Number parsing for delimited text. With a ';' delimiter a decimal comma ("12,5") is
+// accepted. Locale-independent (std::from_chars underneath).
+bool parseDelimitedNumber(const std::string& token, char delim, double& out) {
+    if (delim == ';' && token.find(',') != std::string::npos &&
+        token.find('.') == std::string::npos) {
+        std::string t = token;
+        std::replace(t.begin(), t.end(), ',', '.');
+        return parseDoubleStrict(t, out);
+    }
+    return parseDoubleStrict(token, out);
 }
 
 std::vector<std::string> splitDelimited(std::string_view line, char delim) {
@@ -1359,16 +1580,40 @@ std::vector<std::string> splitDelimited(std::string_view line, char delim) {
         return tokens;
     }
 
-    std::size_t start = 0;
-    while (start <= line.size()) {
-        const std::size_t pos = line.find(delim, start);
-        if (pos == std::string_view::npos) {
-            tokens.push_back(trimAscii(line.substr(start)));
-            break;
+    // Quote-aware split: a field wrapped in double quotes may contain the delimiter;
+    // a doubled quote inside a quoted field is a literal quote.
+    std::string cur;
+    bool inQuotes = false;
+    bool wasQuoted = false;
+    auto finishField = [&]() {
+        tokens.push_back(wasQuoted ? cur : trimAscii(cur));
+        cur.clear();
+        wasQuoted = false;
+    };
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char ch = line[i];
+        if (inQuotes) {
+            if (ch == '"') {
+                if (i + 1 < line.size() && line[i + 1] == '"') {
+                    cur.push_back('"');
+                    ++i;
+                } else {
+                    inQuotes = false;
+                }
+            } else {
+                cur.push_back(ch);
+            }
+        } else if (ch == '"' && trimAscii(cur).empty()) {
+            cur.clear();
+            inQuotes = true;
+            wasQuoted = true;
+        } else if (ch == delim) {
+            finishField();
+        } else {
+            cur.push_back(ch);
         }
-        tokens.push_back(trimAscii(line.substr(start, pos - start)));
-        start = pos + 1;
     }
+    finishField();
     return tokens;
 }
 
@@ -1385,6 +1630,9 @@ Result<VectorImportResult> importCsvLike(Project& project,
     bool delimiterDetected = false;
     char delim = ',';
     bool firstDataRowChecked = false;
+    int rejectedRows = 0;
+    int noElevSkipped = 0;
+    const double noElevThreshold = xf.transformElevation(kNoElevationSentinel);
 
     const std::string fallbackLayer =
         settings.importAsContours
@@ -1417,11 +1665,15 @@ Result<VectorImportResult> importCsvLike(Project& project,
 
         if (settings.csvGroupedById) {
             if (tokens.size() < 3) {
+                if (firstDataRowChecked) {
+                    ++rejectedRows;
+                }
+                firstDataRowChecked = true;
                 continue;
             }
             double rx = 0.0, ry = 0.0;
-            const bool validXY = parseDoubleStrict(tokens[1], rx) &&
-                                 parseDoubleStrict(tokens[2], ry);
+            const bool validXY = parseDelimitedNumber(tokens[1], delim, rx) &&
+                                 parseDelimitedNumber(tokens[2], delim, ry);
             if (!firstDataRowChecked) {
                 firstDataRowChecked = true;
                 if (!validXY) {
@@ -1429,6 +1681,7 @@ Result<VectorImportResult> importCsvLike(Project& project,
                 }
             }
             if (!validXY) {
+                ++rejectedRows;
                 continue;
             }
             const std::string& groupId = tokens[0];
@@ -1439,17 +1692,21 @@ Result<VectorImportResult> importCsvLike(Project& project,
             it->second.pts.push_back(xf.transform(rx, ry));
             if (tokens.size() >= 4) {
                 double rz = 0.0;
-                if (parseDoubleStrict(tokens[3], rz)) {
+                if (parseDelimitedNumber(tokens[3], delim, rz)) {
                     it->second.zs.push_back(xf.transformElevation(rz));
                 }
             }
         } else {
             if (tokens.size() < 2) {
+                if (firstDataRowChecked) {
+                    ++rejectedRows;
+                }
+                firstDataRowChecked = true;
                 continue;
             }
             double rx = 0.0, ry = 0.0;
-            const bool validXY = parseDoubleStrict(tokens[0], rx) &&
-                                 parseDoubleStrict(tokens[1], ry);
+            const bool validXY = parseDelimitedNumber(tokens[0], delim, rx) &&
+                                 parseDelimitedNumber(tokens[1], delim, ry);
             if (!firstDataRowChecked) {
                 firstDataRowChecked = true;
                 if (!validXY) {
@@ -1457,15 +1714,16 @@ Result<VectorImportResult> importCsvLike(Project& project,
                 }
             }
             if (!validXY) {
+                ++rejectedRows;
                 continue;
             }
             const Point2D pt = xf.transform(rx, ry);
             bool hasZ = false;
-            double z = settings.defaultContourHeightM;
+            double z = xf.transformElevation(settings.defaultContourHeightM);
             std::string label;
             if (tokens.size() >= 3) {
                 double rz = 0.0;
-                if (parseDoubleStrict(tokens[2], rz)) {
+                if (parseDelimitedNumber(tokens[2], delim, rz)) {
                     z = xf.transformElevation(rz);
                     hasZ = true;
                     if (tokens.size() >= 4) {
@@ -1476,6 +1734,10 @@ Result<VectorImportResult> importCsvLike(Project& project,
                 }
             }
 
+            if (hasZ && z <= noElevThreshold) {
+                ++noElevSkipped;
+                continue;
+            }
             if (settings.importAsContours || hasZ || fmt == VectorFileFormat::Xyz) {
                 SpotHeightEntity sh;
                 sh.base.layer = ensureLayer(project, "", fallbackLayer, EntityType::SpotHeight);
@@ -1505,9 +1767,13 @@ Result<VectorImportResult> importCsvLike(Project& project,
             if (g.pts.empty()) {
                 continue;
             }
-            double elev = settings.defaultContourHeightM;
+            double elev = xf.transformElevation(settings.defaultContourHeightM);
             if (!g.zs.empty()) {
                 elev = g.zs.front();
+            }
+            if (elev <= noElevThreshold) {
+                ++noElevSkipped;
+                continue;
             }
             if (g.pts.size() >= 2) {
                 ContourEntity c;
@@ -1533,9 +1799,50 @@ Result<VectorImportResult> importCsvLike(Project& project,
         }
     }
 
+    addNoElevationDiagnostic(result, noElevSkipped);
+    if (result.entitiesImported == 0) {
+        return Result<VectorImportResult>::failure(
+            ErrorCode::ParseError,
+            "No data rows could be imported (" + std::to_string(rejectedRows + noElevSkipped) +
+                " row(s) rejected). Check the delimiter (',', ';', TAB, space) and the "
+                "decimal separator: with ';' both '12.5' and '12,5' are accepted.",
+            result.diagnostics);
+    }
+    if (rejectedRows > 0) {
+        Diagnostic d;
+        d.severity = DiagnosticSeverity::Warning;
+        d.code = ErrorCode::ParseError;
+        d.ruleId = "IMPORT-CSV-ROWS";
+        d.message = std::to_string(rejectedRows) + " row(s) could not be parsed and were skipped.";
+        result.diagnostics.push_back(std::move(d));
+    }
     result.utmZoneUsed = xf.utmZoneUsed;
     result.utmNorthernHemisphere = xf.utmNorthernHemisphere;
     return Result<VectorImportResult>::success(std::move(result));
+}
+
+// CSV field for export: quoted when it contains a delimiter, quote or line break
+// (line breaks are flattened to a space so every record stays on one line).
+std::string csvField(const std::string& v, char sep) {
+    std::string flat = v;
+    for (char& ch : flat) {
+        if (ch == '\r' || ch == '\n') {
+            ch = ' ';
+        }
+    }
+    if (flat.find(sep) == std::string::npos && flat.find('"') == std::string::npos &&
+        flat.find(',') == std::string::npos && flat.find(';') == std::string::npos) {
+        return flat;
+    }
+    std::string out = "\"";
+    for (char ch : flat) {
+        if (ch == '"') {
+            out.push_back('"');
+        }
+        out.push_back(ch);
+    }
+    out.push_back('"');
+    return out;
 }
 
 std::string buildCsvBytes(const Project& project,
@@ -1558,7 +1865,7 @@ std::string buildCsvBytes(const Project& project,
             << formatCoord(conv(pt.y)) << sep
             << formatCoord(conv(z));
         if (!isXyz) {
-            oss << sep << label;
+            oss << sep << csvField(label, sep);
         }
         oss << "\n";
     };
@@ -1617,11 +1924,10 @@ Result<VectorImportResult> importShp(Project& project,
     }
 
     const std::filesystem::path dbfPath = findSiblingFileCaseInsensitive(shpPath, ".dbf");
-    const DbfTable dbf = readDbfFile(dbfPath);
-
     const std::string elevKey = toUpperAscii(settings.elevationAttributeField);
     const std::string layerKey = toUpperAscii(settings.layerAttributeField);
     const std::string labelKey = toUpperAscii(settings.labelAttributeField);
+    const DbfTable dbf = readDbfFile(dbfPath, {elevKey, layerKey, labelKey});
 
     const std::string fallbackLayer =
         settings.importAsContours
@@ -1631,9 +1937,19 @@ Result<VectorImportResult> importShp(Project& project,
     VectorImportResult result;
     result.detectedFormat = VectorFileFormat::Shp;
     CoordTransformer xf{settings, 0, true};
+    if (!dbf.error.empty()) {
+        Diagnostic d;
+        d.severity = DiagnosticSeverity::Warning;
+        d.code = ErrorCode::ParseError;
+        d.ruleId = "IMPORT-DBF";
+        d.message = dbf.error + " Attributes were ignored; geometry was imported without them.";
+        result.diagnostics.push_back(std::move(d));
+    }
 
     std::size_t pos = 100;
     std::size_t recIndex = 0;
+    int noElevSkipped = 0;
+    const double noElevThreshold = xf.transformElevation(kNoElevationSentinel);
 
     while (pos + 8 <= bytes.size()) {
         (void)readBeU32(raw + pos);  // record number
@@ -1641,6 +1957,13 @@ Result<VectorImportResult> importShp(Project& project,
         const std::size_t contentBytes = static_cast<std::size_t>(contentWords) * 2;
         pos += 8;
         if (pos + contentBytes > bytes.size() || contentBytes < 4) {
+            Diagnostic d;
+            d.severity = DiagnosticSeverity::Warning;
+            d.code = ErrorCode::ParseError;
+            d.ruleId = "IMPORT-SHP-CORRUPT";
+            d.message = "Shapefile record " + std::to_string(recIndex + 1) +
+                        " is truncated or has an invalid length; it and all following records were ignored.";
+            result.diagnostics.push_back(std::move(d));
             break;
         }
         const unsigned char* rec = raw + pos;
@@ -1680,7 +2003,9 @@ Result<VectorImportResult> importShp(Project& project,
             const Point2D pt = xf.transform(rx, ry);
             const double z = xf.transformElevation(rz);
 
-            if (settings.importAsContours || hasZ) {
+            if ((settings.importAsContours || hasZ) && z <= noElevThreshold) {
+                ++noElevSkipped;
+            } else if (settings.importAsContours || hasZ) {
                 SpotHeightEntity sh;
                 sh.base.layer = ensureLayer(project, attrLayer, fallbackLayer, EntityType::SpotHeight);
                 sh.base.userAttributes = attrLabel;
@@ -1764,7 +2089,9 @@ Result<VectorImportResult> importShp(Project& project,
                     elevM = allZ[startIdx];
                 }
 
-                if (settings.importAsContours) {
+                if (settings.importAsContours && elevM <= noElevThreshold) {
+                    ++noElevSkipped;
+                } else if (settings.importAsContours) {
                     ContourEntity c;
                     c.base.layer = ensureLayer(project, attrLayer, fallbackLayer, EntityType::Contour);
                     c.base.userAttributes = attrLabel;
@@ -1793,6 +2120,7 @@ Result<VectorImportResult> importShp(Project& project,
         ++recIndex;
     }
 
+    addNoElevationDiagnostic(result, noElevSkipped);
     result.utmZoneUsed = xf.utmZoneUsed;
     result.utmNorthernHemisphere = xf.utmNorthernHemisphere;
     return Result<VectorImportResult>::success(std::move(result));
@@ -1905,7 +2233,9 @@ Status exportShpBundle(const Project& project,
             ent);
     }
 
-    const bool writePolyLineZ = !polyRecs.empty();
+    // A shapefile holds a single shape type: lines/polygons go to <name>.shp (PolyLineZ),
+    // points go to <name>.shp when there are no lines, else to <name>_points.shp (PointZ).
+    auto emitBundle = [&](const std::filesystem::path& outShpPath, bool writePolyLineZ) -> Status {
     const std::int32_t shapeType = writePolyLineZ ? 13 : 11;  // PolyLineZ or PointZ
 
     double xMin = 0.0, yMin = 0.0, xMax = 0.0, yMax = 0.0, zMin = 0.0, zMax = 0.0;
@@ -2023,12 +2353,12 @@ Status exportShpBundle(const Project& project,
 
     const std::string dbfBytes = buildDbfBytes(dbfAttrs);
 
-    std::filesystem::path shxPath = shpPath;
+    std::filesystem::path shxPath = outShpPath;
     shxPath.replace_extension(".shx");
-    std::filesystem::path dbfPath = shpPath;
+    std::filesystem::path dbfPath = outShpPath;
     dbfPath.replace_extension(".dbf");
 
-    if (const Status st = atomicWriteBytes(shpPath, shpBytes); !st.ok()) {
+    if (const Status st = atomicWriteBytes(outShpPath, shpBytes); !st.ok()) {
         return st;
     }
     if (const Status st = atomicWriteBytes(shxPath, shxBytes); !st.ok()) {
@@ -2038,11 +2368,52 @@ Status exportShpBundle(const Project& project,
         return st;
     }
     return Status::success();
+    };
+
+    if (!polyRecs.empty() && !ptRecs.empty()) {
+        if (const Status st = emitBundle(shpPath, true); !st.ok()) {
+            return st;
+        }
+        std::filesystem::path ptsPath = shpPath;
+        ptsPath.replace_filename(
+            shpPath.stem().concat("_points").concat(shpPath.extension().native()));
+        return emitBundle(ptsPath, false);
+    }
+    return emitBundle(shpPath, !polyRecs.empty());
 }
 
 // ---------- MIF (+ MID) Import ----------
 
-std::vector<std::vector<std::string>> readMidFile(const std::filesystem::path& midPath) {
+// Parses a MIF header for its `Delimiter "x"` clause (before the Data line).
+// Returns 0 when the header has no such clause (MapInfo default is TAB; see readMidFile).
+char readMifDelimiter(const std::string& mifBytes) {
+    std::istringstream iss(mifBytes);
+    std::string line;
+    while (std::getline(iss, line)) {
+        const std::string t = trimAscii(line);
+        const std::string up = toUpperAscii(t);
+        if (up == "DATA" || up.rfind("DATA ", 0) == 0) {
+            break;
+        }
+        if (up.rfind("DELIMITER", 0) == 0) {
+            const std::size_t q1 = t.find('"');
+            if (q1 != std::string::npos && q1 + 1 < t.size()) {
+                if (t[q1 + 1] == '"') {
+                    return 0;
+                }
+                return t[q1 + 1];
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+// Reads a MID attribute file: quote-aware (embedded delimiters, doubled quotes and line breaks
+// inside quoted fields) with the delimiter declared in the MIF header. Without a Delimiter
+// clause the delimiter is TAB when the first record contains one, else ','.
+std::vector<std::vector<std::string>> readMidFile(const std::filesystem::path& midPath,
+                                                  char delimiter) {
     std::vector<std::vector<std::string>> rows;
     if (midPath.empty()) {
         return rows;
@@ -2051,22 +2422,65 @@ std::vector<std::vector<std::string>> readMidFile(const std::filesystem::path& m
     if (!readAllBytes(midPath, bytes)) {
         return rows;
     }
-    std::istringstream iss(bytes);
-    std::string line;
-    while (std::getline(iss, line)) {
-        if (!line.empty() && line.back() == '\r') {
-            line.pop_back();
+    bytes = utf8::sanitizeUtf8(bytes);
+    if (delimiter == 0) {
+        const std::size_t eol = bytes.find('\n');
+        const std::string_view first = std::string_view(bytes).substr(0, eol);
+        delimiter = first.find('\t') != std::string_view::npos ? '\t' : ',';
+    }
+
+    std::vector<std::string> row;
+    std::string cur;
+    bool inQuotes = false;
+    bool wasQuoted = false;
+    bool rowHasContent = false;
+    auto endField = [&]() {
+        row.push_back(wasQuoted ? cur : trimAscii(cur));
+        cur.clear();
+        wasQuoted = false;
+    };
+    auto endRow = [&]() {
+        endField();
+        if (rowHasContent) {
+            rows.push_back(std::move(row));
         }
-        if (trimAscii(line).empty()) {
-            continue;
-        }
-        auto cols = splitDelimited(line, ',');
-        for (auto& c : cols) {
-            if (c.size() >= 2 && c.front() == '"' && c.back() == '"') {
-                c = c.substr(1, c.size() - 2);
+        row.clear();
+        rowHasContent = false;
+    };
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        const char ch = bytes[i];
+        if (inQuotes) {
+            if (ch == '"') {
+                if (i + 1 < bytes.size() && bytes[i + 1] == '"') {
+                    cur.push_back('"');
+                    ++i;
+                } else {
+                    inQuotes = false;
+                }
+            } else {
+                cur.push_back(ch);
+            }
+        } else if (ch == '"' && trimAscii(cur).empty()) {
+            cur.clear();
+            inQuotes = true;
+            wasQuoted = true;
+            rowHasContent = true;
+        } else if (ch == delimiter) {
+            endField();
+            rowHasContent = true;
+        } else if (ch == '\n') {
+            endRow();
+        } else if (ch == '\r') {
+            // ignored (CRLF)
+        } else {
+            cur.push_back(ch);
+            if (!std::isspace(static_cast<unsigned char>(ch))) {
+                rowHasContent = true;
             }
         }
-        rows.push_back(std::move(cols));
+    }
+    if (!cur.empty() || !row.empty() || wasQuoted) {
+        endRow();
     }
     return rows;
 }
@@ -2076,7 +2490,7 @@ Result<VectorImportResult> importMif(Project& project,
                                      const std::string& bytes,
                                      const ImportExportSettings& settings) {
     const std::filesystem::path midPath = findSiblingFileCaseInsensitive(mifPath, ".mid");
-    const auto midRows = readMidFile(midPath);
+    const auto midRows = readMidFile(midPath, readMifDelimiter(bytes));
 
     VectorImportResult result;
     result.detectedFormat = VectorFileFormat::Mif;
@@ -2101,6 +2515,16 @@ Result<VectorImportResult> importMif(Project& project,
     int columnsRemaining = 0;
     std::vector<std::string> colNamesUpper;
     std::size_t recIndex = 0;
+    int subObjects = 0;      // remaining members of a COLLECTION (they share its MID row)
+    int unsupportedObjects = 0;
+    // Every MIF object (supported or not) owns exactly one MID row.
+    auto advance = [&]() {
+        if (subObjects > 0) {
+            --subObjects;
+        } else {
+            ++recIndex;
+        }
+    };
 
     auto remainingBytes = [&]() -> std::size_t {
         const std::streampos pos = iss.tellg();
@@ -2204,11 +2628,13 @@ Result<VectorImportResult> importMif(Project& project,
         std::string attrLayer, attrLabel;
         double attrElev = settings.defaultContourHeightM;
         bool hasAttrElev = false;
-        lookupAttrs(recIndex, attrLayer, attrLabel, attrElev, hasAttrElev);
+        lookupAttrs(subObjects > 0 && recIndex > 0 ? recIndex - 1 : recIndex,
+                    attrLayer, attrLabel, attrElev, hasAttrElev);
 
-        if (kw == "POINT" && toks.size() >= 3) {
+        if (kw == "POINT") {
             double rx = 0.0, ry = 0.0;
-            if (parseDoubleStrict(toks[1], rx) && parseDoubleStrict(toks[2], ry)) {
+            if (toks.size() >= 3 && parseDoubleStrict(toks[1], rx) &&
+                parseDoubleStrict(toks[2], ry)) {
                 const Point2D pt = xf.transform(rx, ry);
                 if (settings.importAsContours || hasAttrElev) {
                     SpotHeightEntity sh;
@@ -2231,11 +2657,12 @@ Result<VectorImportResult> importMif(Project& project,
                     result.createdEntityIds.push_back(id);
                     ++result.entitiesImported;
                 }
-                ++recIndex;
             }
-        } else if (kw == "LINE" && toks.size() >= 5) {
+            advance();
+        } else if (kw == "LINE") {
             double x1 = 0.0, y1 = 0.0, x2 = 0.0, y2 = 0.0;
-            if (parseDoubleStrict(toks[1], x1) && parseDoubleStrict(toks[2], y1) &&
+            if (toks.size() >= 5 &&
+                parseDoubleStrict(toks[1], x1) && parseDoubleStrict(toks[2], y1) &&
                 parseDoubleStrict(toks[3], x2) && parseDoubleStrict(toks[4], y2)) {
                 const Point2D p1 = xf.transform(x1, y1);
                 const Point2D p2 = xf.transform(x2, y2);
@@ -2260,8 +2687,8 @@ Result<VectorImportResult> importMif(Project& project,
                     result.createdEntityIds.push_back(id);
                     ++result.entitiesImported;
                 }
-                ++recIndex;
             }
+            advance();
         } else if (kw == "PLINE") {
             int numParts = 1;
             int firstPartPts = 0;
@@ -2337,7 +2764,7 @@ Result<VectorImportResult> importMif(Project& project,
                     }
                 }
             }
-            ++recIndex;
+            advance();
         } else if (kw == "REGION" && toks.size() >= 2) {
             int numPolys = 0;
             if (!parseIntStrict(toks[1], numPolys) ||
@@ -2400,10 +2827,31 @@ Result<VectorImportResult> importMif(Project& project,
                     }
                 }
             }
-            ++recIndex;
+            advance();
+        } else if (kw == "ARC" || kw == "TEXT" || kw == "RECT" || kw == "ROUNDRECT" ||
+                   kw == "ELLIPSE" || kw == "MULTIPOINT" || kw == "NONE") {
+            // Not imported, but each owns a MID row: advance so later attributes stay aligned.
+            ++unsupportedObjects;
+            advance();
+        } else if (kw == "COLLECTION") {
+            ++unsupportedObjects;
+            advance();
+            int members = 0;
+            if (toks.size() >= 2 && parseIntStrict(toks[1], members) && members > 0) {
+                subObjects = members;
+            }
         }
     }
 
+    if (unsupportedObjects > 0) {
+        Diagnostic d;
+        d.severity = DiagnosticSeverity::Warning;
+        d.code = ErrorCode::Ok;
+        d.ruleId = "IMPORT-MIF-UNSUPPORTED";
+        d.message = std::to_string(unsupportedObjects) +
+                    " MIF object(s) of unsupported type (Arc/Text/Rect/Ellipse/Multipoint/Collection/None) were skipped.";
+        result.diagnostics.push_back(std::move(d));
+    }
     result.utmZoneUsed = xf.utmZoneUsed;
     result.utmNorthernHemisphere = xf.utmNorthernHemisphere;
     return Result<VectorImportResult>::success(std::move(result));
@@ -2680,6 +3128,17 @@ Result<VectorImportResult> importDwg(Project& project,
             result.diagnostics.push_back(std::move(d));
         };
 
+        auto pushInvalid = [&]() {
+            Diagnostic d;
+            d.severity = DiagnosticSeverity::Warning;
+            d.code = ErrorCode::InvalidArgument;
+            d.ruleId = "DWG-ENTITY-INVALID";
+            d.message = "Skipped malformed DWG entity '" + dwgEntityTypeName(obj) +
+                        "' (handle 0x" + dwgEntityHandleHex(obj) + ", layer '" + layerName +
+                        "'): non-finite coordinate/angle or non-positive radius.";
+            result.diagnostics.push_back(std::move(d));
+        };
+
         auto addPolylinePoints = [&](const std::vector<Point2D>& rawPts,
                                      bool closed,
                                      double elevRaw,
@@ -2743,12 +3202,22 @@ Result<VectorImportResult> importDwg(Project& project,
                     pushUnsupported();
                     break;
                 }
-                std::vector<Point2D> pts;
-                pts.reserve(pl->num_points);
+                // flag bit 512 = closed (bit 1 means "has extrusion", NOT closed).
+                const bool closed = (pl->flag & 512) != 0;
+                const double flipX = (pl->extrusion.z < 0.0) ? -1.0 : 1.0;
+                std::vector<Point3D> rawVerts;
+                std::vector<double> rawBulges(pl->num_points, 0.0);
+                rawVerts.reserve(pl->num_points);
                 for (BITCODE_BL vi = 0; vi < pl->num_points; ++vi) {
-                    pts.push_back(xf.transform(pl->points[vi].x, pl->points[vi].y));
+                    rawVerts.push_back(Point3D{flipX * pl->points[vi].x, pl->points[vi].y, 0.0});
+                    if (pl->bulges != nullptr && vi < pl->num_bulges) {
+                        rawBulges[vi] = flipX * pl->bulges[vi];
+                    }
                 }
-                const bool closed = (pl->flag & 512) != 0 || (pl->flag & 1) != 0;
+                std::vector<Point2D> pts;
+                for (const auto& v : expandBulges(rawVerts, rawBulges, closed)) {
+                    pts.push_back(xf.transform(v.x, v.y));
+                }
                 const bool hasElev = (pl->flag & 8) != 0 || std::abs(pl->elevation) > 1e-12;
                 addPolylinePoints(pts, closed, pl->elevation, hasElev);
                 break;
@@ -2801,11 +3270,17 @@ Result<VectorImportResult> importDwg(Project& project,
             case DWG_TYPE_CIRCLE: {
                 const Dwg_Entity_CIRCLE* ci = ent->tio.CIRCLE;
                 if (ci == nullptr) { pushUnsupported(); break; }
+                if (!std::isfinite(ci->center.x) || !std::isfinite(ci->center.y) ||
+                    !std::isfinite(ci->radius) || ci->radius <= 0.0) {
+                    pushInvalid();
+                    break;
+                }
+                const double flipX = (ci->extrusion.z < 0.0) ? -1.0 : 1.0;
                 GeometricPrimitiveEntity g;
                 g.base.layer = ensureLayer(project, layerName, fallbackLayer,
                                            EntityType::GeometricPrimitive);
                 g.kind = GeometricPrimitiveKind::Circle;
-                g.points = {xf.transform(ci->center.x, ci->center.y)};
+                g.points = {xf.transform(flipX * ci->center.x, ci->center.y)};
                 g.radiusA = xf.transformElevation(ci->radius);
                 g.radiusB = g.radiusA;
                 g.color = color;
@@ -2816,15 +3291,25 @@ Result<VectorImportResult> importDwg(Project& project,
             case DWG_TYPE_ARC: {
                 const Dwg_Entity_ARC* ar = ent->tio.ARC;
                 if (ar == nullptr) { pushUnsupported(); break; }
+                if (!std::isfinite(ar->center.x) || !std::isfinite(ar->center.y) ||
+                    !std::isfinite(ar->radius) || ar->radius <= 0.0 ||
+                    !std::isfinite(ar->start_angle) || !std::isfinite(ar->end_angle)) {
+                    pushInvalid();
+                    break;
+                }
+                // Extrusion (0,0,-1): OCS X axis points to -X, so the arc is mirrored in WCS.
+                const bool flipArc = ar->extrusion.z < 0.0;
                 GeometricPrimitiveEntity g;
                 g.base.layer = ensureLayer(project, layerName, fallbackLayer,
                                            EntityType::GeometricPrimitive);
                 g.kind = GeometricPrimitiveKind::Arc;
-                g.points = {xf.transform(ar->center.x, ar->center.y)};
+                g.points = {xf.transform(flipArc ? -ar->center.x : ar->center.x, ar->center.y)};
                 g.radiusA = xf.transformElevation(ar->radius);
                 g.radiusB = g.radiusA;
-                const double startDeg = ar->start_angle * (180.0 / kPi);
-                const double endDeg = ar->end_angle * (180.0 / kPi);
+                const double arcStartRad = flipArc ? kPi - ar->end_angle : ar->start_angle;
+                const double arcEndRad = flipArc ? kPi - ar->start_angle : ar->end_angle;
+                const double startDeg = arcStartRad * (180.0 / kPi);
+                const double endDeg = arcEndRad * (180.0 / kPi);
                 double incDeg = std::fmod(endDeg - startDeg, 360.0);
                 if (incDeg <= 0.0) {
                     incDeg += 360.0;
@@ -2839,6 +3324,14 @@ Result<VectorImportResult> importDwg(Project& project,
             case DWG_TYPE_ELLIPSE: {
                 const Dwg_Entity_ELLIPSE* el = ent->tio.ELLIPSE;
                 if (el == nullptr) { pushUnsupported(); break; }
+                if (!std::isfinite(el->center.x) || !std::isfinite(el->center.y) ||
+                    !std::isfinite(el->sm_axis.x) || !std::isfinite(el->sm_axis.y) ||
+                    !std::isfinite(el->axis_ratio) || el->axis_ratio <= 0.0 ||
+                    std::hypot(el->sm_axis.x, el->sm_axis.y) <= 0.0 ||
+                    !std::isfinite(el->start_angle) || !std::isfinite(el->end_angle)) {
+                    pushInvalid();
+                    break;
+                }
                 GeometricPrimitiveEntity g;
                 g.base.layer = ensureLayer(project, layerName, fallbackLayer,
                                            EntityType::GeometricPrimitive);
@@ -3231,7 +3724,7 @@ Status exportDwg(const Project& project,
     if (writeErr >= DWG_ERR_CRITICAL) {
         std::filesystem::remove(tmpPath, ec);
         return Status::failure(ErrorCode::IoError,
-                               "Failed to write binary DWG file '" + filePath.string() +
+                               "Failed to write binary DWG file '" + utf8::pathToUtf8(filePath) +
                                    "': " + formatDwgReadErrorSummary(writeErr));
     }
 
@@ -3247,6 +3740,7 @@ Status exportDwg(const Project& project,
 
 // ---------- MIF (+ MID) Export ----------
 
+// MID field: double-quoted, embedded quotes doubled, line breaks flattened to spaces.
 std::string escapeMidCsv(const std::string& value) {
     std::string out;
     out.reserve(value.size() + 2);
@@ -3255,7 +3749,32 @@ std::string escapeMidCsv(const std::string& value) {
         if (ch == '"') {
             out.push_back('"');
         }
-        out.push_back(ch);
+        out.push_back((ch == '\r' || ch == '\n') ? ' ' : ch);
+    }
+    out.push_back('"');
+    return out;
+}
+
+// Text object string in a MIF file: quotes doubled, line breaks written as the \n escape.
+std::string escapeMifText(const std::string& value) {
+    std::string out;
+    out.reserve(value.size() + 2);
+    out.push_back('"');
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const char ch = value[i];
+        if (ch == '"') {
+            out.push_back('"');
+            out.push_back('"');
+        } else if (ch == '\r') {
+            if (i + 1 < value.size() && value[i + 1] == '\n') {
+                ++i;
+            }
+            out += "\\n";
+        } else if (ch == '\n') {
+            out += "\\n";
+        } else {
+            out.push_back(ch);
+        }
     }
     out.push_back('"');
     return out;
@@ -3314,7 +3833,7 @@ Status exportMifBundle(const Project& project,
                             << formatCoord(conv(e.points[1].y)) << "\n";
                         emitMidRow(layer, 0.0, e.text);
                     } else if (e.kind == GeometricPrimitiveKind::Text && !e.points.empty()) {
-                        mif << "Text \"" << e.text << "\"\n  "
+                        mif << "Text " << escapeMifText(e.text) << "\n  "
                             << formatCoord(conv(e.points[0].x)) << " "
                             << formatCoord(conv(e.points[0].y)) << " "
                             << formatCoord(conv(e.points[0].x + e.textHeightM)) << " "
@@ -3392,6 +3911,118 @@ Status exportMifBundle(const Project& project,
     return atomicWriteBytes(midPath, mid.str());
 }
 
+bool allFinite(const Point2D& p) {
+    return std::isfinite(p.x) && std::isfinite(p.y);
+}
+
+// Douglas-Peucker (iterative, no recursion) on an open vertex run; endpoints are kept.
+std::vector<Point2D> simplifyDouglasPeucker(const std::vector<Point2D>& pts, double tol) {
+    const std::size_t n = pts.size();
+    if (n < 3 || !(tol > 0.0)) {
+        return pts;
+    }
+    std::vector<char> keep(n, 0);
+    keep.front() = 1;
+    keep.back() = 1;
+    std::vector<std::pair<std::size_t, std::size_t>> stack;
+    stack.emplace_back(0, n - 1);
+    while (!stack.empty()) {
+        const auto [lo, hi] = stack.back();
+        stack.pop_back();
+        if (hi <= lo + 1) {
+            continue;
+        }
+        const Point2D& a = pts[lo];
+        const Point2D& b = pts[hi];
+        const double dx = b.x - a.x;
+        const double dy = b.y - a.y;
+        const double len2 = dx * dx + dy * dy;
+        double maxD = -1.0;
+        std::size_t maxI = lo;
+        for (std::size_t i = lo + 1; i < hi; ++i) {
+            double d;
+            if (len2 <= 0.0) {
+                d = std::hypot(pts[i].x - a.x, pts[i].y - a.y);
+            } else {
+                d = std::abs(dy * (pts[i].x - a.x) - dx * (pts[i].y - a.y)) / std::sqrt(len2);
+            }
+            if (d > maxD) {
+                maxD = d;
+                maxI = i;
+            }
+        }
+        if (maxD > tol) {
+            keep[maxI] = 1;
+            stack.emplace_back(lo, maxI);
+            stack.emplace_back(maxI, hi);
+        }
+    }
+    std::vector<Point2D> out;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (keep[i] != 0) {
+            out.push_back(pts[i]);
+        }
+    }
+    return out;
+}
+
+// Removes imported entities that carry non-finite numbers (NaN/inf from corrupt files or
+// out-of-range lat/lon) so they can never reach the project; reports them in one diagnostic.
+void sanitizeImportedEntities(Project& project, VectorImportResult& result) {
+    std::vector<EntityId> kept;
+    kept.reserve(result.createdEntityIds.size());
+    int dropped = 0;
+    for (const EntityId id : result.createdEntityIds) {
+        const EntityVariant* ent = project.findEntity(id);
+        bool ok = true;
+        bool isContour = false;
+        bool isSpot = false;
+        if (ent != nullptr) {
+            if (const auto* g = std::get_if<GeometricPrimitiveEntity>(ent)) {
+                for (const auto& p : g->points) {
+                    ok = ok && allFinite(p);
+                }
+                ok = ok && std::isfinite(g->radiusA) && std::isfinite(g->radiusB) &&
+                     std::isfinite(g->startAngleDeg) && std::isfinite(g->includedAngleDeg) &&
+                     std::isfinite(g->textHeightM) && std::isfinite(g->rotationDeg);
+            } else if (const auto* c = std::get_if<ContourEntity>(ent)) {
+                isContour = true;
+                for (const auto& p : c->vertices) {
+                    ok = ok && allFinite(p);
+                }
+                ok = ok && std::isfinite(c->heightM);
+            } else if (const auto* sh = std::get_if<SpotHeightEntity>(ent)) {
+                isSpot = true;
+                ok = allFinite(sh->position) && std::isfinite(sh->heightM);
+            }
+        }
+        if (ok) {
+            kept.push_back(id);
+            continue;
+        }
+        ++dropped;
+        project.entities.erase(id);
+        --result.entitiesImported;
+        if (isContour) {
+            --result.contoursCreated;
+        }
+        if (isSpot) {
+            --result.spotHeightsCreated;
+        }
+    }
+    result.createdEntityIds = std::move(kept);
+    if (dropped > 0) {
+        Diagnostic d;
+        d.severity = DiagnosticSeverity::Warning;
+        d.code = ErrorCode::InvalidArgument;
+        d.ruleId = "IMPORT-NONFINITE";
+        d.message = std::to_string(dropped) +
+                    " entity(ies) with non-finite or out-of-range coordinates "
+                    "(e.g. latitude outside +-90 or longitude outside +-180 degrees) were skipped.";
+        result.diagnostics.push_back(std::move(d));
+    }
+}
+
 // ---------- Engine Implementation ----------
 
 class CadImportExportEngine final : public ICadImportExportEngine {
@@ -3400,6 +4031,84 @@ public:
         Project& project,
         const std::filesystem::path& filePath,
         const ImportExportSettings& settings) const override {
+        // No exception (bad_alloc from hostile headers, system_error from odd paths, ...)
+        // may escape into the UI: report it as a clean failure instead.
+        try {
+            return importVectorFileImpl(project, filePath, settings);
+        } catch (const std::bad_alloc&) {
+            return Result<VectorImportResult>::failure(
+                ErrorCode::ParseError, "Import failed: the file is too large or malformed (out of memory).");
+        } catch (const std::exception& ex) {
+            return Result<VectorImportResult>::failure(
+                ErrorCode::ParseError, std::string("Import failed: ") + ex.what());
+        } catch (...) {
+            return Result<VectorImportResult>::failure(ErrorCode::ParseError, "Import failed: unknown error.");
+        }
+    }
+
+    Status exportVectorFile(
+        const Project& project,
+        const std::filesystem::path& filePath,
+        const VectorExportOptions& options) const override {
+        try {
+            return exportVectorFileImpl(project, filePath, options);
+        } catch (const std::bad_alloc&) {
+            return Status::failure(ErrorCode::IoError, "Export failed: out of memory.");
+        } catch (const std::exception& ex) {
+            return Status::failure(ErrorCode::IoError, std::string("Export failed: ") + ex.what());
+        } catch (...) {
+            return Status::failure(ErrorCode::IoError, "Export failed: unknown error.");
+        }
+    }
+
+private:
+    Result<VectorImportResult> importVectorFileImpl(
+        Project& project,
+        const std::filesystem::path& filePath,
+        const ImportExportSettings& settings) const {
+        auto res = importByFormat(project, filePath, settings);
+        if (!res.ok() || !res.value.has_value()) {
+            return res;
+        }
+        VectorImportResult& r = *res.value;
+        sanitizeImportedEntities(project, r);
+
+        // Douglas-Peucker simplification of imported contours (METHODS section 5.1).
+        if (settings.importAsContours && settings.contourSimplifyToleranceM > 0.0) {
+            for (const EntityId id : r.createdEntityIds) {
+                EntityVariant* ent = project.findEntityMutable(id);
+                auto* c = ent != nullptr ? std::get_if<ContourEntity>(ent) : nullptr;
+                if (c != nullptr) {
+                    c->vertices =
+                        simplifyDouglasPeucker(c->vertices, settings.contourSimplifyToleranceM);
+                }
+            }
+        }
+        // Spec: import warns at 32,750 contour segments.
+        std::size_t segments = 0;
+        for (const EntityId id : r.createdEntityIds) {
+            const EntityVariant* ent = project.findEntity(id);
+            const auto* c = ent != nullptr ? std::get_if<ContourEntity>(ent) : nullptr;
+            if (c != nullptr && c->vertices.size() > 1) {
+                segments += c->vertices.size() - 1;
+            }
+        }
+        if (segments > 32750) {
+            Diagnostic d;
+            d.severity = DiagnosticSeverity::Warning;
+            d.code = ErrorCode::Ok;
+            d.ruleId = "IMPORT-CONTOUR-SEGMENTS";
+            d.message = "The import created " + std::to_string(segments) +
+                        " contour segments (more than 32,750). Consider simplifying the contours.";
+            r.diagnostics.push_back(std::move(d));
+        }
+        return res;
+    }
+
+    Result<VectorImportResult> importByFormat(
+        Project& project,
+        const std::filesystem::path& filePath,
+        const ImportExportSettings& settings) const {
         if (filePath.empty()) {
             return Result<VectorImportResult>::failure(
                 ErrorCode::InvalidArgument, "Import file path is empty.");
@@ -3407,7 +4116,7 @@ public:
         std::error_code ec;
         if (!std::filesystem::exists(filePath, ec) || ec) {
             return Result<VectorImportResult>::failure(
-                ErrorCode::FileNotFound, "File not found: " + filePath.string());
+                ErrorCode::FileNotFound, "File not found: " + utf8::pathToUtf8(filePath));
         }
 
         const VectorFileFormat fmt = detectVectorFormat(filePath);
@@ -3418,11 +4127,15 @@ public:
         std::string bytes;
         if (!readAllBytes(filePath, bytes)) {
             return Result<VectorImportResult>::failure(
-                ErrorCode::IoError, "Failed to read file: " + filePath.string());
+                ErrorCode::IoError, "Failed to read file: " + utf8::pathToUtf8(filePath));
         }
 
         if (isDwgBinaryHeader(bytes)) {
             return importDwg(project, filePath, settings);
+        }
+        if (fmt != VectorFileFormat::Shp) {
+            // Text formats: invalid UTF-8 (e.g. ANSI accents) must not reach JSON project files.
+            bytes = utf8::sanitizeUtf8(bytes);
         }
 
         switch (fmt) {
@@ -3442,22 +4155,22 @@ public:
                 return Result<VectorImportResult>::failure(
                     ErrorCode::InvalidArgument,
                     "Unsupported or unrecognized vector file extension: " +
-                        filePath.extension().string());
+                        utf8::pathToUtf8(filePath.extension()));
         }
         return Result<VectorImportResult>::failure(
             ErrorCode::InvalidArgument, "Unsupported vector file format.");
     }
 
-    Status exportVectorFile(
+    Status exportVectorFileImpl(
         const Project& project,
         const std::filesystem::path& filePath,
-        const VectorExportOptions& options) const override {
+        const VectorExportOptions& options) const {
         if (filePath.empty()) {
             return Status::failure(ErrorCode::InvalidArgument, "Export file path is empty.");
         }
         if (isFileReadOnlyOnDisk(filePath)) {
             return Status::failure(ErrorCode::ReadOnlyFile,
-                                   "Export target file is read-only: " + filePath.string());
+                                   "Export target file is read-only: " + utf8::pathToUtf8(filePath));
         }
 
         VectorFileFormat fmt = options.format;
@@ -3488,6 +4201,7 @@ public:
         return Status::failure(ErrorCode::InvalidArgument, "Unsupported export format.");
     }
 
+public:
     Result<GeometryConversionResult> convertLinesToPipes(
         Project& project,
         const std::vector<EntityId>& geomIds,
@@ -3516,10 +4230,15 @@ public:
             const std::string userAttrs = geo->base.userAttributes;
 
             int segsCreated = 0;
+            std::size_t segsAttempted = 0;
             const std::size_t segCount = isClosed ? pts.size() : (pts.size() - 1);
             for (std::size_t i = 0; i < segCount; ++i) {
                 const Point2D& p0 = pts[i];
                 const Point2D& p1 = pts[(i + 1) % pts.size()];
+                if (std::hypot(p1.x - p0.x, p1.y - p0.y) < 1e-9) {
+                    continue;  // repeated vertex: nothing to convert, not a failure
+                }
+                ++segsAttempted;
                 PipeEntity proto;
                 proto.catalogPipeId = options.catalogPipeId;
                 proto.computerSized = options.pipeComputerSized;
@@ -3540,10 +4259,23 @@ public:
                 }
             }
 
-            if (segsCreated > 0) {
+            if (segsCreated > 0 && static_cast<std::size_t>(segsCreated) == segsAttempted) {
                 project.entities.erase(geomId);
                 ++result.convertedCount;
             } else {
+                // Nothing converted, or only part of the line: keep the source geometry so the
+                // user does not lose the segments that failed.
+                if (segsCreated > 0) {
+                    Diagnostic d;
+                    d.severity = DiagnosticSeverity::Warning;
+                    d.code = ErrorCode::InvalidArgument;
+                    d.ruleId = "CONVERT-LINE-PIPE";
+                    d.message = "Only " + std::to_string(segsCreated) + " of " +
+                                std::to_string(segsAttempted) +
+                                " segments could be converted; the source line was kept.";
+                    d.entityId = geomId;
+                    result.diagnostics.push_back(std::move(d));
+                }
                 ++result.skippedCount;
             }
         }
@@ -3613,13 +4345,13 @@ public:
         if (!isSupportedRasterExtension(imageFilePath)) {
             return Result<EntityId>::failure(
                 ErrorCode::InvalidArgument,
-                "Unsupported raster image extension: " + imageFilePath.extension().string());
+                "Unsupported raster image extension: " + utf8::pathToUtf8(imageFilePath.extension()));
         }
         std::error_code ec;
         if (!std::filesystem::exists(imageFilePath, ec) || ec) {
             return Result<EntityId>::failure(
                 ErrorCode::FileNotFound,
-                "Raster image file not found: " + imageFilePath.string());
+                "Raster image file not found: " + utf8::pathToUtf8(imageFilePath));
         }
         if (!std::isfinite(options.widthM) || options.widthM <= 0.0 ||
             !std::isfinite(options.heightM) || options.heightM <= 0.0) {
@@ -3657,9 +4389,9 @@ public:
                     ErrorCode::InvalidArgument,
                     "Cannot compute relative path between project file and raster image.");
             }
-            storedPath = rel.generic_string();
+            storedPath = utf8::genericPathToUtf8(rel);
         } else {
-            storedPath = imageFilePath.generic_string();
+            storedPath = utf8::genericPathToUtf8(imageFilePath);
         }
 
         RasterImageEntity img;
@@ -3784,7 +4516,7 @@ UtmPoint projectWgs84LatLonToUtm(
 }
 
 VectorFileFormat detectVectorFormat(const std::filesystem::path& filePath) {
-    const std::string ext = toLowerAscii(filePath.extension().string());
+    const std::string ext = toLowerAscii(utf8::pathToUtf8(filePath.extension()));
     if (ext == ".dxf") return VectorFileFormat::Dxf;
     if (ext == ".dwg") return VectorFileFormat::Dwg;
     if (ext == ".shp") return VectorFileFormat::Shp;
@@ -3795,7 +4527,7 @@ VectorFileFormat detectVectorFormat(const std::filesystem::path& filePath) {
 }
 
 bool isSupportedRasterExtension(const std::filesystem::path& filePath) {
-    const std::string ext = toLowerAscii(filePath.extension().string());
+    const std::string ext = toLowerAscii(utf8::pathToUtf8(filePath.extension()));
     return ext == ".bmp" || ext == ".jpg" || ext == ".jpeg" ||
            ext == ".gif" || ext == ".tif" || ext == ".tiff" ||
            ext == ".wmf" || ext == ".pcx" || ext == ".png";

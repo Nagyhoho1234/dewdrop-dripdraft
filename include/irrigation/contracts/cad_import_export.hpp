@@ -37,7 +37,10 @@ struct ImportExportSettings {
     std::string layerAttributeField = "LAYER";
     std::string labelAttributeField = "LABEL";
     bool csvGroupedById = false;      // ID,X,Y[,Z] contour polylines
-    double defaultContourHeightM = 0.0;
+    double defaultContourHeightM = 0.0;  // in the source length unit (converted like all other elevations)
+    // Douglas-Peucker tolerance (metres) for imported contours; 0 = no simplification.
+    // METHODS section 5.1 default is 0.5 m; the UI decides whether to enable it.
+    double contourSimplifyToleranceM = 0.0;
     std::map<std::string, std::string> fontMap;
     std::map<int, ColorRgba> colorMap;
 

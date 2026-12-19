@@ -11,7 +11,7 @@ This handoff gives you everything needed to review the architecture, core algori
 
 ## 1. Project Identity, Environment & Hard Boundaries
 
-- **Platform & Toolchain:** Windows 11, C++20, CMake, MSVC 19.44 x64 (`/W4 /permissive-`), Qt 6.8.3 (`C:/Qt/6.8.3/msvc2022_64`), vcpkg classic (`C:/vcpkg/installed/x64-windows`).
+- **Platform & Toolchain:** Windows 11, C++20, CMake, Visual Studio 2026 (v18) / MSVC 19.52 x64 (`/W4 /permissive-`; the VS 2022 v143 toolset is not installed on this machine), Qt 6.8.3 (`C:/Qt/6.8.3/msvc2022_64`), vcpkg classic (`C:/vcpkg/installed/x64-windows`).
 - **License:** **GPL-3.0-or-later**
   - Root license & notices: `LICENSE`, `THIRD_PARTY_NOTICES`, `vcpkg.json`
   - Compliance & source-distribution docs: `docs/SOURCE_DISTRIBUTION.md`, `docs/audit/LICENSE_AUDIT.md`, `docs/audit/full_health/LICENSE_HEALTH.md`, `resources/icons/LICENSE.md`
@@ -80,13 +80,20 @@ This handoff gives you everything needed to review the architecture, core algori
 > Note: Windows PowerShell 5.1 does **not** support `&&` or `||`. Use `;` and check `$LASTEXITCODE`.
 
 ```powershell
+# Configure (once)
+cmake -S C:\IrrigationApp -B C:\IrrigationApp\build -G "Visual Studio 18 2026" -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+
+# Use all 24 cores / 48 threads (MultiToolTask + per-project /MP)
+$env:UseMultiToolTask='true'; $env:EnforceProcessCountAcrossBuilds='true'
+
 # Debug build & full CTest
-cmake --build C:\IrrigationApp\build --config Debug --parallel 8
-ctest --test-dir C:\IrrigationApp\build -C Debug --output-on-failure
+cmake --build C:\IrrigationApp\build --config Debug --parallel 48 -- /p:CL_MPCount=48
+ctest --test-dir C:\IrrigationApp\build -C Debug -j 16 --output-on-failure
 
 # Release build & full CTest
-cmake --build C:\IrrigationApp\build --config Release --parallel 8
-ctest --test-dir C:\IrrigationApp\build -C Release --output-on-failure
+cmake --build C:\IrrigationApp\build --config Release --parallel 48 -- /p:CL_MPCount=48
+ctest --test-dir C:\IrrigationApp\build -C Release -j 16 --output-on-failure
+# (UI test post-build DLL copy / windeployqt can race under parallel builds: re-run the build once if it fails with file-in-use.)
 
 # Release CPack binary + source ZIPs
 Push-Location C:\IrrigationApp\build
@@ -162,7 +169,7 @@ Pop-Location
 4. **UI Architecture, Memory Safety & Portability**
    - Review `src/ui/plan_viewport_widget.cpp` (~5,935 LOC) and `src/ui/main_window.cpp` for decomposition candidates, Qt ownership/signal hygiene, Undo/Redo atomicity, `commitHatchOrFillSeed` off-layer/bounds edge cases (e.g., `PipeEntity` bounds), and any Windows-only assumptions blocking Linux/macOS builds.
 5. **Security & Parser Hardening**
-   - `src/core/persistence.cpp`: Bounded JSON depth parser (`3,000`-level nesting protection).
+   - `src/core/persistence.cpp`: Bounded JSON depth parser (`64`-level nesting protection).
    - `src/core/cad_import_export.cpp`: DXF arc `fmod` bounds, MIF/SHP/DWG allocation caps, corrupt-file diagnostics.
    - `src/core/auto_backup.cpp`: Backup directory containment & deletion safety.
    - `src/ui/raster_codec.cpp`: TIFF/PCX dimension & allocation overflow checks.

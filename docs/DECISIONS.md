@@ -34,6 +34,12 @@ This document records the authoritative product-owner and engineering decisions 
 | [`DEC-16`](#dec-16-oq-16) | `OQ-16` | CLOSED | Product Decision | M2 | Link default nozzles by stable unique catalog ID |
 | [`DEC-17`](#dec-17-oq-17) | `OQ-17` | CLOSED | Product Decision | M2, M8 | Cross `Major` ports = opposite primary axis; `Minor` ports = opposite perpendicular axis |
 | [`DEC-18`](#dec-18-oq-18) | `OQ-18` | CLOSED | Product Decision | M3, M4 | Keyboard coordinate entry for hydraulic & geometric placement; defer general conversion; singleton WS conversion only |
+| [`DEC-19`](#dec-19) | — | CLOSED | Product Decision | All UI, M7, M9 | User-facing numbers use the OS decimal separator (Win/Linux/macOS); machine formats stay `.` |
+| [`DEC-20`](#dec-20) | — | CLOSED | Product Decision | M9, M11 | Label templates are project data: `.` and `,` both accepted as decimal; only output is localized |
+| [`DEC-21`](#dec-21) | — | CLOSED | Product Decision | M5, M6, M7, M8, M9 | Junction "user-set elevation" flag; otherwise elevation is a cache; one shared resolver |
+| [`DEC-22`](#dec-22) | — | CLOSED | Product Decision | M8 | Rolls = tolerant ceil(real length incl. allowance / roll length) |
+| [`DEC-23`](#dec-23) | — | CLOSED | Product Decision | M8 | Per-roll pipe without roll length: 1 roll, visible row marker, warning |
+| [`DEC-24`](#dec-24) | — | CLOSED | Product Decision | M2, M6 | PC dripper constant-flow (`n = 0`) fallback only when flow CV ≤ 5 % |
 
 ---
 
@@ -152,6 +158,31 @@ This document records the authoritative product-owner and engineering decisions 
   - Allow precise keyboard coordinate entry for both hydraulic and geometric point placement.
   - Defer general geometric-to-hydraulic conversion until basic creation workflows work.
   - Later permit conversion of one selected `Point`, `Symbol`, or `Circle` into the singleton `Water Supply` only when no `Water Supply` already exists.
+
+### <a id="dec-19"></a>DEC-19: System Decimal Separator for User-Facing Numbers (2026-12-19)
+- **Status:** CLOSED (Product Decision)
+- **Decision:** Every number shown to or typed by the user follows the operating-system decimal separator on Windows, Linux and macOS (`QLocale::system()` at start-up → core `DisplayNumberFormat`). When the decimal separator is `,`, the list/pair separator is `;` (e.g. coordinate entry `650123,5; 5250000,25`). Parsing accepts the display separator and `.`. Machine formats stay `.`: project JSON, catalogs, DXF/MIF/SHP/DWG, report XML, QSettings, templates. If the OS separator is neither `.` nor `,`, the classic `.` format is used.
+- **Implementation:** `include/irrigation/contracts/number_format.hpp`, `src/ui/number_locale.hpp`, `setlocale(LC_NUMERIC, "C")` in `main`.
+
+### <a id="dec-20"></a>DEC-20: Label Templates Are Locale-Independent Project Data (2026-12-19)
+- **Status:** CLOSED (Product Decision)
+- **Decision:** Template operands, the `;step` rounding argument and numeric `USER`/`DEPTH` tag values accept both `.` and `,` as decimal separator on every machine (unambiguous: `;` separates the step, `,` is not otherwise used in the grammar). Only the rendered label text is localized (DEC-19).
+
+### <a id="dec-21"></a>DEC-21: Junction Elevation — User-Set Flag and Shared Resolver (2026-12-19)
+- **Status:** CLOSED (Product Decision)
+- **Decision:** Junction-type nodes carry a persisted `elevation_user_set` flag (legacy files: `false`). A hand-entered elevation (Entity Properties "Override elevation", explicit API) sets it and is always respected. Without the flag `elevationM` is only a cache: terrain runs re-sample it from the TIN, flat runs reset it to `0`. The hydraulic engine, BOM, reports, fitting selection, labeling, terrain tools and CAD export all resolve elevations through one `NodeElevationResolver` (user-set → TIN sample → `0`, unknown + warning outside the TIN domain per DEC-08).
+
+### <a id="dec-22"></a>DEC-22: Whole-Roll Count (2026-12-19)
+- **Status:** CLOSED (Product Decision) — refines DEC-12
+- **Decision:** Rolls = `ceil(length including allowance / roll length)` with a small tolerance against floating-point noise, for both the normal and the Zone/Mainline BOM (100.4 m on 100 m rolls → 2 rolls; 0.4 m → 1 roll). The displayed length may remain rounded.
+
+### <a id="dec-23"></a>DEC-23: Per-Roll Pipe Without Roll Length (2026-12-19)
+- **Status:** CLOSED (Product Decision) — refines DEC-12
+- **Decision:** A `per_roll` priced pipe whose catalog roll length is missing or zero is costed as 1 roll per BOM line, the row shows "roll length missing", and the BOM carries warning `BOM-ROLL-LEN-MISSING`.
+
+### <a id="dec-24"></a>DEC-24: Pressure-Compensating Flat-Curve Fallback (2026-12-19)
+- **Status:** CLOSED (Product Decision) — refines DEC-05
+- **Decision:** The curve fitter falls back to constant flow (`n = 0`) only when the population coefficient of variation of the measured flows is ≤ 5 %; otherwise it performs the power fit and reports the existing low-R² warning when the fit is poor.
 
 ---
 

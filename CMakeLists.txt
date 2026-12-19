@@ -137,6 +137,9 @@ set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
 set(CPACK_SOURCE_IGNORE_FILES
     "/build($|/)"
     "/build-[^/]*($|/)"
+    "/build_[^/]*($|/)"
+    "/out($|/)"
+    "/\\.claude($|/)"
     "/\\.git($|/)"
     "/\\.vs($|/)"
     "/\\.vscode($|/)"

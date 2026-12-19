@@ -1,5 +1,7 @@
 # Final Review Findings & Round-2 Fix Plan — 2026-12-19
 
+> **Status (2026-12-19): DONE.** R1–R7 and the R2b follow-up (all remaining elevation consumers use the shared resolver) are merged into `main` (`b759ba1`); Release and Debug build with zero warnings, 545/545 tests pass. Residual items and deviations are listed in `docs/PROGRESS.md` §22 "Known Limitations / Follow-ups".
+
 Source: read-only review of `git diff 5932658 main` (Phase 1 fixes + Phase 3 system decimal separator).
 "probe" = executed against the built core; "read" = traced in code. Line numbers are approximate (main @ review time).
 The global rules of `CODE_REVIEW_2026-12-19.md` still apply (own only your files, test-first with independent expected values,

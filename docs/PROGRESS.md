@@ -749,3 +749,50 @@ Implemented all 12 missing or drifted mathematical, hydraulic, geometric, layout
 - `FH-P1-19` (`ORIGINAL_REFERENCE_RUNBOOK.md` — 12 cases awaiting original software outputs; includes `DEC-02` `4.8704` vs `4.871`).
 - `FH-P1-20` (`MANUAL_UI_RUNBOOK.md` — native Windows interactive UI & clean-VM check).
 - `FH-P2-10` (native Linux/macOS build verification) & maintainer contact placeholder in `docs/SOURCE_DISTRIBUTION.md`.
+
+---
+
+## 22. Machine Migration, Code Review Remediation & System Decimal Separator (2026-12-19)
+
+**Baseline:** commit `5932658` (363 tests). **Result:** `main` @ `b759ba1` — 99 files changed, +15.5k / −2.0k lines.
+
+### Environment (new build machine)
+- Visual Studio 2026 (v18) with MSVC 19.52 x64 replaces VS 2022 / MSVC 19.44 (the v143 toolset is not installed). Generator `"Visual Studio 18 2026"`.
+- Qt 6.8.3 `msvc2022_64` re-installed via aqtinstall (Berkeley mirror); vcpkg classic `C:\vcpkg` (baseline `58950f88`): libredwg, sqlite3, nlohmann-json, libiconv.
+- Analysis/performance tools: LLVM 23 (clang-tidy, clang-format), Cppcheck 2.23, lizard, sccache, WPR / VS Diagnostics.
+- Parallel builds use MSBuild MultiToolTask with 48 processes (`docs/CLAUDE_HANDOFF.md` §4).
+- The repository is now a git repository (`main`); the previous machine's build tree is kept as `build_oldmachine/` (excluded from the source package).
+
+### Code review and fixes
+Four independent reviews (~125 findings) are consolidated in `docs/audit/CODE_REVIEW_2026-12-19.md`, fixed in nine work packages (WP1–WP9, parallel agents with file ownership, test-first). A final review of those fixes (`docs/audit/FINAL_REVIEW_2026-12-19.md`) produced a second round (R1–R7, R2b). Highlights:
+- **Hydraulics:** pipes without a catalog candidate fail the run (`REQ-PIPE-NO-CANDIDATE`, previously frictionless); junction elevation resolution unified (DEC-21).
+- **Topology:** shared `src/core/node_topology.{hpp,cpp}` (`replaceNodeReferences`, `isTapeFeedNode`, `remapLabelTarget`) — tape feed junctions survive point placement, Connect Outlets merges and deletions; Rotate / Move Vertex keep tapes attached; sprayline self-loop regression fixed.
+- **Terrain/TIN:** recovered constraint edges protected from later flips; constraints split exactly at on-segment vertices; TIN diagnostics on every public path; fallback insertion covered by a QA hook.
+- **BOM / labels / curve fit / reports:** whole-roll and missing-roll-length rules (DEC-22, DEC-23), portable label templates (DEC-20), bounded `roundToStep` tolerance, exact tag-name precedence, CV ≤ 5 % flat-curve rule (DEC-24), report XML generated from machine-formatted values.
+- **CAD I/O:** DWG import/export with non-ANSI paths, negative-Z extrusion for TEXT/INSERT/POLYLINE_2D, tilted normals skipped with `CAD-EXTRUSION-TILTED`, TAB CSV with decimal commas, all-or-nothing line→pipe conversion, unique DXF layer names.
+- **Persistence/backup:** UTF-8 paths (`src/core/utf8_text.hpp`), non-finite values named in the save error and sanitized in auto-backups (`PERS-NONFINITE-SANITIZED`), subnormal values rejected, case-insensitive backup purge on Windows/macOS.
+- **UI:** Save As keeps approved rasters and allows late approval; Dimension/Leader settings round-trip all fields; Layer Manager saves the live view; settings-sheet layer rename/swap; Units dialog cm; catalog editor CSV/SQL and unapplied-inspector prompts; validation exceptions surfaced; tape-feed junction deletion guarded.
+- **Merge fix:** use-after-erase in the fitting-selection collinear strip (showed only in Debug).
+
+### System decimal separator (DEC-19)
+User-facing numbers follow the operating-system decimal separator on Windows, Linux and macOS; with `,` the pair/list separator is `;`. Machine formats (project JSON, catalogs, DXF/MIF/SHP/DWG, report XML, settings) stay `.`. Foundation: `include/irrigation/contracts/number_format.hpp` (`formatDisplayFixed`, `formatDisplaySignificant`, `formatDisplayPair`, `parseDisplayNumber` incl. U+2212, `ScopedDisplayNumberFormat`), `src/ui/number_locale.hpp`, `installSystemNumberFormat()` in `main`. Unusual separators (neither `.` nor `,`) fall back to `.`.
+
+### Product decisions recorded
+DEC-19 – DEC-24 in `docs/DECISIONS.md`.
+
+### Verification Evidence
+- **Release build:** `0` errors, `0` C++ warnings (`/W4 /permissive-`). **Debug build:** `0` errors, `0` C++ warnings.
+- **CTest (Release and Debug):** `6/6` suites passed — **545 passed, 0 failed** (`core_tests`: `339`, `acceptance_tests`: `112`, `ui_shell_tests`: `36`, `ui_interactive_tests`: `23`, `ui_catalog_tests`: `23`, `ui_new_gui_tests`: `12`).
+- **Release CPack packages (`C:\IrrigationApp\build\packages\`):** `IrrigationApp-1.0.0-win64.zip`, `IrrigationApp-1.0.0-Source.zip`; sizes and SHA-256 in `build\packages\SHA256SUMS.txt`.
+
+### Known Limitations / Follow-ups
+- `computePipeLength3D` still fails with `ValidationFailed` when a pipe end lies outside the TIN, whereas the elevation resolver returns `0` + warning (an existing test requires the failure); align if desired.
+- MSVC builds have no `/utf-8` flag: non-ASCII literals in narrow `tr()` strings may be mis-decoded (sources were kept ASCII).
+- No automated test for the DWG extrusion mirror (`test_core` does not link libredwg).
+- Fixed heads aimed with a catalog part-circle arc now store that arc; intensity follows it (interpretation of `METHODS_AND_ALGORITHMS.md` §8.3).
+- Rotate now removes auto-labels on stretched pipes, matching Move.
+- A tape fed directly by a control valve is reported as an Error diagnostic but the run still succeeds.
+- Electrical junction replacement still remaps wires locally (could use `replaceNodeReferences`).
+- Not addressed (documented in `FINAL_REVIEW_2026-12-19.md`): WP6.12 nested excluded assemblies, WP3.10 unknown enums abort load, WP2.4 matched-90° snapping, negative ids in label-target/zone lists.
+- **Open product questions:** Douglas-Peucker default tolerance (0.5 m vs 0), averaging of coincident TIN heights, run-time cap at 23:59, legend default spacing (120 % vs spec 50 %), PRV under-pressure behaviour, unknown-supplier pricing, cavitation check scope, variable-head flow vs arc, rotated rectangles read-only in Entity Properties, settings changes as undo steps, raster trust rules, SHP export writing two files.
+- **Manual / external gates (unchanged):** `FH-P1-19` (reference outputs, incl. DEC-02 `4.8704`), `FH-P1-20` (manual UI / clean VM, now also non-English OS locales), `FH-P2-10` (native Linux/macOS builds).

@@ -12,6 +12,7 @@
 #include <map>
 #include <numbers>
 #include <optional>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -21,10 +22,25 @@
 
 #include "irrigation/contracts/catalog.hpp"
 #include "irrigation/contracts/hydraulics_models.hpp"
+#include "irrigation/contracts/number_format.hpp"
 
 namespace irrigation::core {
 
 namespace {
+
+// User-facing number text: classic-locale formatting, then the display decimal separator.
+std::string displayNumber(double v, int precision = 6) {
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss.precision(precision);
+    oss << v;
+    return localizeDecimalPoint(oss.str());
+}
+
+std::string displayPair(double x, double y, int precision = 6) {
+    return "(" + displayNumber(x, precision) + std::string(1, displayNumberFormat().listSeparator) +
+           " " + displayNumber(y, precision) + ")";
+}
 
 constexpr std::size_t kMaxCandidatesPerGroup = 40;
 constexpr std::size_t kMaxDistinctFittingsPerJunction = 40;
@@ -169,7 +185,7 @@ constexpr double kFallbackMaxAngleDeg = 5.0;
         return "<empty>";
     }
     std::ostringstream oss;
-    oss << p.nominalDiameterMm << "mm " << p.matchingCode << " ";
+    oss << displayNumber(p.nominalDiameterMm) << "mm " << p.matchingCode << " ";
     if (p.gender == ConnectionGender::Male) {
         oss << "M";
     } else if (p.gender == ConnectionGender::Female) {
@@ -1663,7 +1679,7 @@ void chooseMajorAxisForThreePipes(const std::array<BranchLeg, 3>& legs,
     }
 
     std::ostringstream oss;
-    oss << "No compatible elbow/bend found for " << defl
+    oss << "No compatible elbow/bend found for " << displayNumber(defl)
         << " deg deflection between " << formatPortShort(e0.port) << " and "
         << formatPortShort(e1.port) << ".";
     out.errorMessage = oss.str();
@@ -2038,8 +2054,8 @@ public:
                 report.errors.push_back(std::move(err));
 
                 std::ostringstream doss;
-                doss << formatEntityType(nodeType) << " #" << nodeId << " at ("
-                     << pos.x << ", " << pos.y << "): " << outcome.errorMessage;
+                doss << formatEntityType(nodeType) << " #" << nodeId << " at "
+                     << displayPair(pos.x, pos.y) << ": " << outcome.errorMessage;
                 addDiagnostic(report.diagnostics, DiagnosticSeverity::Warning,
                               ErrorCode::ValidationFailed, "REQ-CALC-006", doss.str(),
                               nodeId, pos);

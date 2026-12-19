@@ -9,6 +9,7 @@
 #include <optional>
 #include <queue>
 #include <set>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -19,6 +20,7 @@
 #include "irrigation/contracts/curve_fitting.hpp"
 #include "irrigation/contracts/terrain_areas.hpp"
 #include "irrigation/contracts/validation.hpp"
+#include "irrigation/contracts/number_format.hpp"
 
 namespace irrigation::core {
 
@@ -62,10 +64,13 @@ double clampIncludedArcDeg(double deg) {
     return std::clamp(deg, kMinArcDeg, 360.0);
 }
 
+// User-facing number text (warnings/summaries): classic-locale formatting, then
+// the display decimal separator.
 std::string formatDouble(double v) {
     std::ostringstream oss;
+    oss.imbue(std::locale::classic());
     oss << v;
-    return oss.str();
+    return localizeDecimalPoint(oss.str());
 }
 
 struct SegmentProjection {

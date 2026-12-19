@@ -10,12 +10,14 @@
 #include <optional>
 #include <queue>
 #include <set>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include "irrigation/contracts/number_format.hpp"
 
 namespace irrigation::core {
 
@@ -123,9 +125,15 @@ bool pointsCoincident(const Point2D& a, const Point2D& b) {
 }
 
 std::string formatPoint(const Point2D& p) {
-    std::ostringstream oss;
-    oss << "(" << p.x << ", " << p.y << ")";
-    return oss.str();
+    // Display decimal separator; ';' separates the pair when the decimal is ','.
+    std::ostringstream xs;
+    xs.imbue(std::locale::classic());
+    xs << p.x;
+    std::ostringstream ys;
+    ys.imbue(std::locale::classic());
+    ys << p.y;
+    return "(" + localizeDecimalPoint(xs.str()) + displayNumberFormat().listSeparator + " " +
+           localizeDecimalPoint(ys.str()) + ")";
 }
 
 std::pair<EntityId, EntityId> undirectedEdgeKey(EntityId a, EntityId b) {

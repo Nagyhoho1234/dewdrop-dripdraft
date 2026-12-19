@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "irrigation/contracts/layers.hpp"
+#include "irrigation/contracts/number_format.hpp"
 #include "irrigation/contracts/units.hpp"
 
 namespace irrigation::core {
@@ -86,7 +87,7 @@ std::string formatDouble(double value, std::optional<double> step) {
         std::ostringstream oss;
         oss.imbue(std::locale::classic());
         oss << std::fixed << std::setprecision(decimals) << rounded;
-        return oss.str();
+        return localizeDecimalPoint(oss.str());  // plan label text is user-facing
     }
     double cleaned = value;
     if (std::abs(cleaned) < 1e-12) {
@@ -108,9 +109,16 @@ std::string formatDouble(double value, std::optional<double> step) {
     if (s == "-0") {
         return "0";
     }
-    return s;
+    return localizeDecimalPoint(std::move(s));
 }
 
+// Parses a number typed by the user inside a label template (operand, ;step) or
+// an attribute tag: accepts '.' and the display decimal separator.
+std::optional<double> parseTemplateNumber(std::string_view sv) {
+    return parseDisplayNumber(sv);
+}
+
+// Machine-format parse ('.' only); used for the AUTO_LABEL metadata attributes.
 std::optional<double> parseDoubleStrict(std::string_view sv) {
     const std::string trimmed = trimAscii(sv);
     if (trimmed.empty()) {
@@ -133,7 +141,7 @@ std::optional<double> parseDoubleStrict(std::string_view sv) {
 }
 
 std::optional<double> parsePositiveDoubleStrict(std::string_view sv) {
-    const auto val = parseDoubleStrict(sv);
+    const auto val = parseTemplateNumber(sv);
     if (!val.has_value() || *val <= 0.0) {
         return std::nullopt;
     }
@@ -514,7 +522,7 @@ EntityLabelData buildEntityLabelData(const Project& project,
 
     // Optional DEPTH user tag fallback.
     const std::string depthTag = lookupUserTag(base.userAttributes, "DEPTH");
-    if (auto d = parseDoubleStrict(depthTag); d.has_value()) {
+    if (auto d = parseTemplateNumber(depthTag); d.has_value()) {
         data.depthM = *d;
     }
 
@@ -1008,7 +1016,7 @@ std::optional<double> resolveNumericPlanKeywordRaw(const std::string& rawKeyword
     if (kw.size() > 4 && kw.rfind("USER", 0) == 0) {
         std::string resolved;
         if (resolvePlanKeyword(rawKeyword, std::nullopt, data, units, resolved)) {
-            return parseDoubleStrict(resolved);
+            return parseTemplateNumber(resolved);
         }
     }
     return std::nullopt;
@@ -1083,7 +1091,7 @@ std::string evaluateTemplateWithData(const std::string& templateText,
                 std::size_t n = 0;
                 while (n < stepStr.size() &&
                        (std::isdigit(static_cast<unsigned char>(stepStr[n])) ||
-                        stepStr[n] == '.')) {
+                        stepStr[n] == '.' || stepStr[n] == displayNumberFormat().decimalSeparator)) {
                     ++n;
                 }
                 if (n + 2 < stepStr.size() &&
@@ -1182,7 +1190,7 @@ std::string evaluateTemplateWithData(const std::string& templateText,
                                 rhsVal = *resolvedRhs;
                             }
                         } else {
-                            const auto parsedRhs = parseDoubleStrict(inside);
+                            const auto parsedRhs = parseTemplateNumber(inside);
                             if (!parsedRhs.has_value()) {
                                 invalidArithmetic = true;
                             } else {
@@ -1192,7 +1200,7 @@ std::string evaluateTemplateWithData(const std::string& templateText,
                     } else {
                         // Unbracketed numeric operand, may be signed / exponent
                         // form (#LENGTH*1e-3#, #LENGTH+-5#).
-                        const auto parsedOffset = parseDoubleStrict(rhsStr);
+                        const auto parsedOffset = parseTemplateNumber(rhsStr);
                         if (!parsedOffset.has_value()) {
                             invalidArithmetic = true;
                         } else {

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "irrigation/contracts/layers.hpp"
+#include "irrigation/contracts/number_format.hpp"
 #include "irrigation/contracts/plotting.hpp"
 #include "test_harness.hpp"
 
@@ -481,4 +482,25 @@ TEST_CASE("WP6 legacy legends (all orderIndex defaulted) each list every entry; 
     REQUIRE(res2.ok());
     CHECK_EQ(legendYs(proj2, *res2.value, 0.0, 400.0, 315.0, 415.0).size(), std::size_t{1});
     CHECK(legendYs(proj2, *res2.value, 0.0, 400.0, 415.0, 515.0).size() >= 3);
+}
+
+TEST_CASE("evaluateTitleBlockTemplate uses the display decimal separator") {
+    struct FormatGuard {
+        DisplayNumberFormat saved = displayNumberFormat();
+        FormatGuard() { setDisplayNumberFormat(makeDisplayNumberFormat(',')); }
+        ~FormatGuard() { setDisplayNumberFormat(saved); }
+    } guard;
+
+    const Project proj = makePlotTestProject();
+    PlotContext ctx;
+    ctx.projectFileName = "meadow.irrproj";
+    ctx.printScaleDenominator = 200.5;
+    ctx.materialCost = 1234.5;
+    ctx.laborCost = 500.0;
+    ctx.installCost = 250.25;
+    ctx.taxRatePct = 8.5;
+
+    CHECK(evaluateTitleBlockTemplate("M=#MCOST# L=#LCOST# I=#ICOST# T=#TAXR#", proj, ctx) ==
+          "M=1234,50 L=500,00 I=250,25 T=8,50");
+    CHECK(evaluateTitleBlockTemplate("#SCAL#", proj, ctx) == "1:200,5");
 }

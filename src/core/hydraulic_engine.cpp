@@ -11,6 +11,7 @@
 #include <optional>
 #include <queue>
 #include <set>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -21,6 +22,7 @@
 #include "irrigation/contracts/hydraulics_models.hpp"
 #include "irrigation/contracts/network_layout.hpp"
 #include "irrigation/contracts/terrain_areas.hpp"
+#include "irrigation/contracts/number_format.hpp"
 
 namespace irrigation::core {
 
@@ -63,9 +65,15 @@ void addDiag(std::vector<Diagnostic>& out,
 }
 
 std::string formatCoord(const Point2D& p) {
-    std::ostringstream oss;
-    oss << "(" << p.x << ", " << p.y << ")";
-    return oss.str();
+    // Display decimal separator; ';' separates the pair when the decimal is ','.
+    std::ostringstream xs;
+    xs.imbue(std::locale::classic());
+    xs << p.x;
+    std::ostringstream ys;
+    ys.imbue(std::locale::classic());
+    ys << p.y;
+    return "(" + localizeDecimalPoint(xs.str()) + displayNumberFormat().listSeparator + " " +
+           localizeDecimalPoint(ys.str()) + ")";
 }
 
 bool usageContains(const std::string& usageCode, char targetUpper) {
@@ -2673,7 +2681,7 @@ public:
                         addDiag(diags, DiagnosticSeverity::Warning,
                                 ErrorCode::ValidationFailed, "REQ-CALC-010",
                                 "Submain pressure is below regulated tape minimum requirement (" +
-                                    std::to_string(reqSub) + " m).",
+                                    formatDisplayFixed(reqSub, 2) + " m).",
                                 tid, tapeEnt->vertices.front());
                     }
                 }

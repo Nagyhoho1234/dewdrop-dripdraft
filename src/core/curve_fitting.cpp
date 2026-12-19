@@ -2,6 +2,7 @@
 // Copyright (C) 2026 IrrigationApp Contributors
 
 #include "irrigation/contracts/curve_fitting.hpp"
+#include "irrigation/contracts/number_format.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@ namespace irrigation::core {
 namespace {
 
 constexpr double kMinRSquaredForOk = 0.90;
+constexpr double kMaxFlatFallbackCv = 0.05;
 constexpr double kDuplicateXTolerance = 1e-12;
 constexpr double kMaxInterceptEpsilon = 1e-9;
 constexpr double kZeroThreshold = 1e-30;
@@ -191,10 +193,9 @@ PowerFit fitPowerWithFixedIntercept(const std::vector<DataPoint>& points,
 }
 
 std::string buildLowRSquaredWarning(const char* curveLabel, double rSquared) {
-    std::ostringstream oss;
-    oss << curveLabel << " fit has low R^2 (" << rSquared << " < " << kMinRSquaredForOk
-        << "). Verify input data points.";
-    return oss.str();
+    // User-facing text: numbers use the display decimal separator.
+    return std::string(curveLabel) + " fit has low R^2 (" + formatDisplaySignificant(rSquared, 3) +
+           " < " + formatDisplayFixed(kMinRSquaredForOk, 2) + "). Verify input data points.";
 }
 
 void maybeSetLowRSquaredWarning(CurveFitResult& res, const char* curveLabel) {
@@ -270,7 +271,18 @@ Result<CurveFitResult> fitOutletPowerWithFallback(const std::vector<DataPoint>& 
         }
         const double constR2 = (sumSq > kZeroThreshold) ? 1.0 - sseLine / sumSq : 0.0;
 
-        if (constR2 > kMinRSquaredForOk || constR2 > pf.rSquared) {
+        // D-R2-4: a flat (n = 0) result is only legitimate for a pressure-compensating
+        // emitter, i.e. when the flows are constant within 5 % (population CV).
+        double varSum = 0.0;
+        for (const auto& p : points) {
+            const double d = p.y - meanY;
+            varSum += d * d;
+        }
+        const double cv = (meanY != 0.0)
+                              ? std::sqrt(varSum / static_cast<double>(points.size())) / std::fabs(meanY)
+                              : std::numeric_limits<double>::infinity();
+        const bool flatEnough = cv <= kMaxFlatFallbackCv;
+        if (flatEnough && (constR2 > kMinRSquaredForOk || constR2 > pf.rSquared)) {
             res.coeffA = meanY;
             res.coeffB = 0.0;
             res.coeffC = 0.0;

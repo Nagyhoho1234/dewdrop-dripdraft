@@ -6,6 +6,7 @@
 #include <atomic>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <system_error>
 
@@ -64,7 +65,7 @@ std::string formatDisplayFixed(double value, int decimals) {
     if (std::fabs(value) < threshold) {
         value = 0.0;
     }
-    char buf[128];
+    char buf[512];  // 1.8e308 with 15 decimals needs ~330 chars
     const auto res = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::fixed, decimals);
     if (res.ec != std::errc{}) {
         return "-";
@@ -72,12 +73,46 @@ std::string formatDisplayFixed(double value, int decimals) {
     return localizeDecimalPoint(std::string(buf, res.ptr));
 }
 
+std::string formatDisplaySignificant(double value, int digits) {
+    if (!std::isfinite(value)) {
+        return "-";
+    }
+    if (digits < 1) digits = 1;
+    if (digits > 17) digits = 17;
+    if (value == 0.0) value = 0.0;  // drop negative zero
+    char buf[64];
+    const auto res = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::general, digits);
+    if (res.ec != std::errc{}) {
+        return "-";
+    }
+    return localizeDecimalPoint(std::string(buf, res.ptr));
+}
+
+std::string formatDisplayPair(double x, double y, int decimals) {
+    std::string out = formatDisplayFixed(x, decimals);
+    out += gListSeparator.load(std::memory_order_relaxed);
+    out += ' ';
+    out += formatDisplayFixed(y, decimals);
+    return out;
+}
+
 std::optional<double> parseDisplayNumber(std::string_view text) {
     std::string_view s = trimSpaces(text);
     if (s.empty()) {
         return std::nullopt;
     }
-    std::string body(s);
+    std::string body;
+    body.reserve(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        // U+2212 MINUS SIGN (UTF-8 E2 88 92), emitted by some locales, is a '-'.
+        if (i + 2 < s.size() && static_cast<unsigned char>(s[i]) == 0xE2 &&
+            static_cast<unsigned char>(s[i + 1]) == 0x88 && static_cast<unsigned char>(s[i + 2]) == 0x92) {
+            body.push_back('-');
+            i += 2;
+        } else {
+            body.push_back(s[i]);
+        }
+    }
     const char sep = gDecimalSeparator.load(std::memory_order_relaxed);
     if (sep != '.') {
         for (char& c : body) {

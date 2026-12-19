@@ -177,16 +177,17 @@ TEST_CASE("WP6 BOM decimal-safe rounding, zone rolls from rounded length, per-ro
     const auto c = computePipeTakeoff(pipe, 60.0, &rule2, params, {});
     CHECK_NEAR(c.zoneRoundedLengthM, 62.0, 1e-9);
 
-    // Zone rolls/cost use the integer-rounded length: 100.4 m, r=10, roll 100.
-    // Zone length = 100 -> 1 roll; normal report L2 = 110 -> 2 rolls.
+    // D-R2-2: rolls = tolerant ceil of the REAL length incl. allowance (100.4 m on
+    // 100 m rolls = 2), also for the Zone/Mainline variant whose displayed length
+    // is rounded half-up to 100.  Cost = 2 rolls * 100 m * 2.0.
     PipeFittingMatchEntry rule3;
     rule3.pipeType = "LDP";
     rule3.roundingM = 10.0;
     rule3.rollLengthM = 100.0;
     const auto d = computePipeTakeoff(pipe, 100.4, &rule3, params, {});
     CHECK_NEAR(d.zoneRoundedLengthM, 100.0, 1e-9);
-    CHECK_EQ(d.zoneWholeRolls, 1);
-    CHECK_NEAR(d.zoneExtendedCost, 100.0 * 2.0, 1e-9);
+    CHECK_EQ(d.zoneWholeRolls, 2);
+    CHECK_NEAR(d.zoneExtendedCost, 2.0 * 100.0 * 2.0, 1e-9);
     CHECK_EQ(d.wholeRolls, 2);
     CHECK_NEAR(d.roundedLengthM, 110.0, 1e-9);
 
@@ -197,8 +198,13 @@ TEST_CASE("WP6 BOM decimal-safe rounding, zone rolls from rounded length, per-ro
     PipeFittingMatchEntry rule4;
     rule4.pipeType = "LDP";
     const auto e = computePipeTakeoff(rollPipe, 100.0, &rule4, params, {});
+    // D-R2-3: costed as exactly 1 roll, flagged and warned.
     CHECK(!e.warning.empty());
-    CHECK_NEAR(e.extendedCost, 0.0, 1e-12);
+    CHECK(e.rollLengthMissing);
+    CHECK_EQ(e.wholeRolls, 1);
+    CHECK_EQ(e.zoneWholeRolls, 1);
+    CHECK_NEAR(e.extendedCost, 50.0, 1e-12);
+    CHECK_NEAR(e.zoneExtendedCost, 50.0, 1e-12);
     const auto g = computePipeTakeoff(pipe, 100.0, &rule4, params, {});
     CHECK(g.warning.empty());
     CHECK_NEAR(g.extendedCost, 200.0, 1e-9);
@@ -775,4 +781,99 @@ TEST_CASE("P3: BOM report uses the display decimal separator, CSV uses ';', XML 
     const std::string xml = gen->formatReport(res.value->report, ReportExportFormat::Xml);
     CHECK(xml.find("108.00") != std::string::npos);
     CHECK(xml.find("108,00") == std::string::npos);
+}
+
+TEST_CASE("D-R2-2 tolerant roll count of the real length incl. allowance") {
+    PipeCatalogItem pipe;
+    pipe.base.id = "P-ROLL";
+    pipe.base.wholesaleCost = 2.0;
+    pipe.pipeType = "LDP";
+    DesignParameters params;
+    params.defaultPricingType = PricingType::Wholesale;
+    PipeFittingMatchEntry rule;
+    rule.pipeType = "LDP";
+    rule.rollLengthM = 100.0;
+
+    const auto a = computePipeTakeoff(pipe, 100.4, &rule, params, {});
+    CHECK_EQ(a.wholeRolls, 2);
+    CHECK_EQ(a.zoneWholeRolls, 2);
+    CHECK(!a.rollLengthMissing);
+    const auto b = computePipeTakeoff(pipe, 0.4, &rule, params, {});
+    CHECK_EQ(b.wholeRolls, 1);
+    CHECK_EQ(b.zoneWholeRolls, 1);  // displayed zone length rounds to 0, still 1 roll
+    // Exactly on a boundary (with floating-point noise) stays at 1 roll.
+    rule.extraAllowancePct = 10.0;
+    const auto c = computePipeTakeoff(pipe, 90.90909090909091, &rule, params, {});  // *1.1 = 100
+    CHECK_EQ(c.wholeRolls, 1);
+    // Allowance pushes over: 95 * 1.1 = 104.5 -> 2 rolls.
+    const auto d = computePipeTakeoff(pipe, 95.0, &rule, params, {});
+    CHECK_EQ(d.zoneWholeRolls, 2);
+}
+
+TEST_CASE("D-R2-3 per-roll pipe without roll length: one roll, visible marker, warning") {
+    Project proj = makeSampleProject();
+    for (auto& p : proj.catalog.pipes) {
+        p.priceBasis = PriceBasis::PerRoll;
+        p.base.wholesaleCost = 40.0;
+        p.base.retailPrice = 40.0;
+    }
+    for (auto& m : proj.catalog.pipeFittingMatches) {
+        m.rollLengthM = 0.0;
+    }
+    auto engine = createBomCostingEngine();
+    auto res = engine->generateBomReport(BomReportKind::BomWithCosts, proj);
+    REQUIRE(res.ok());
+    const BomLineItem* line = findBomLine(*res.value, "PIPE-LDP-L-15");
+    REQUIRE(line != nullptr);
+    CHECK_EQ(line->rolls, 1);
+    CHECK(line->rollLengthMissing);
+    CHECK_NEAR(line->extendedPrice, line->unitPrice, 1e-9);
+    CHECK(line->unitPrice > 0.0);
+
+    bool markerRow = false;
+    for (const auto& sec : res.value->report.sections) {
+        for (const auto& row : sec.rows) {
+            for (const auto& cell : row.cells) {
+                if (cell.find("roll length missing") != std::string::npos) markerRow = true;
+            }
+        }
+    }
+    CHECK(markerRow);
+    bool warned = false;
+    for (const auto& d : res.value->report.diagnostics) {
+        if (d.ruleId == "BOM-ROLL-LEN-MISSING") warned = true;
+    }
+    CHECK(warned);
+}
+
+TEST_CASE("XML export of a generated BOM under a decimal-comma display format uses '.' and keeps free text") {
+    Project proj = makeSampleProject();
+    proj.metadata.projectName = "Zone 1,5 LPE 1,5 bar";
+    const DisplayNumberFormat saved = displayNumberFormat();
+    setDisplayNumberFormat(makeDisplayNumberFormat(','));
+    auto engine = createBomCostingEngine();
+    auto res = engine->generateBomReport(BomReportKind::BomWithCosts, proj);
+    REQUIRE(res.ok());
+    auto reporter = createHydraulicReportGenerator();
+    const std::string xml = reporter->formatReport(res.value->report, ReportExportFormat::Xml);
+    const std::string csv = reporter->formatReport(res.value->report, ReportExportFormat::Csv);
+    setDisplayNumberFormat(saved);
+
+    CHECK(res.value->report.hasMachineForm);
+    // Display form uses the comma; the XML cells do not.
+    CHECK(csv.find(",") != std::string::npos);
+    bool anyDecimalCell = false;
+    std::size_t pos = 0;
+    while ((pos = xml.find("<cell key=", pos)) != std::string::npos) {
+        const auto gt = xml.find('>', pos);
+        const auto lt = xml.find('<', gt);
+        const std::string content = xml.substr(gt + 1, lt - gt - 1);
+        if (!content.empty() && content.find_first_not_of("0123456789.,-") == std::string::npos) {
+            CHECK(content.find(',') == std::string::npos);
+            if (content.find('.') != std::string::npos) anyDecimalCell = true;
+        }
+        pos = lt;
+    }
+    CHECK(anyDecimalCell);
+    CHECK(xml.find("project=\"Zone 1,5 LPE 1,5 bar\"") != std::string::npos);
 }

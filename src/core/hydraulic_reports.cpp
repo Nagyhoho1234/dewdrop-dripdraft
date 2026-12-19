@@ -91,37 +91,6 @@ namespace {
     return formatDisplayFixed(value, decimals);
 }
 
-// XML is a machine-readable interchange format: numbers always use '.'. Report cells
-// are built with the display separator, so undo that for numeric tokens (a run of
-// digits and one display separator between digits, bounded by non-alphanumerics).
-[[nodiscard]] std::string machineNumbers(const std::string& text) {
-    const char sep = displayNumberFormat().decimalSeparator;
-    if (sep == '.' || text.find(sep) == std::string::npos) {
-        return text;
-    }
-    auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
-    auto isAlnum = [&](char c) {
-        return isDigit(c) || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
-    };
-    std::string out = text;
-    for (std::size_t i = 1; i + 1 < out.size(); ++i) {
-        if (out[i] != sep || !isDigit(out[i - 1]) || !isDigit(out[i + 1])) {
-            continue;
-        }
-        std::size_t b = i;
-        while (b > 0 && isDigit(out[b - 1])) --b;
-        std::size_t e = i + 1;
-        while (e < out.size() && isDigit(out[e])) ++e;
-        const bool leftOk = b == 0 || !isAlnum(out[b - 1]);
-        const bool rightOk = e == out.size() || !isAlnum(out[e]);
-        if (leftOk && rightOk) {
-            out[i] = '.';
-        }
-        i = e;
-    }
-    return out;
-}
-
 [[nodiscard]] std::string formatRunTimeDdHhMm(const RunTimeDuration& duration) {
     const int totalMinutes = std::max(0, duration.hours * 60 + duration.minutes);
     const int days = totalMinutes / (24 * 60);
@@ -728,18 +697,25 @@ private:
     oss.imbue(std::locale::classic());
 
     oss << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    // XML is a machine-readable interchange format: numbers always use '.'. The
+    // generator builds a '.'-formatted twin of the report; free text is verbatim.
+    const std::vector<ReportSection>& xmlSections =
+        report.hasMachineForm ? report.machineSections : report.sections;
+    const std::vector<Diagnostic>& xmlDiagnostics =
+        report.hasMachineForm ? report.machineDiagnostics : report.diagnostics;
+
     oss << "<report kind=\"" << escapeXml(reportKindKey(report.kind))
         << "\" title=\"" << escapeXml(report.title)
         << "\" project=\"" << escapeXml(report.projectName)
         << "\" units=\"" << escapeXml(report.activeUnitsSummary) << "\">\n";
 
-    for (const auto& section : report.sections) {
+    for (const auto& section : xmlSections) {
         oss << "  <section title=\"" << escapeXml(section.title) << "\">\n";
         if (!section.metadata.empty()) {
             oss << "    <metadata>\n";
             for (const auto& [k, v] : section.metadata) {
                 oss << "      <entry key=\"" << escapeXml(k)
-                    << "\" value=\"" << escapeXml(machineNumbers(v)) << "\"/>\n";
+                    << "\" value=\"" << escapeXml(v) << "\"/>\n";
             }
             oss << "    </metadata>\n";
         }
@@ -756,7 +732,7 @@ private:
             for (std::size_t c = 0; c < section.columns.size(); ++c) {
                 const std::string val = (c < row.cells.size()) ? row.cells[c] : std::string{};
                 oss << "        <cell key=\"" << escapeXml(section.columns[c].key) << "\">"
-                    << escapeXml(machineNumbers(val)) << "</cell>\n";
+                    << escapeXml(val) << "</cell>\n";
             }
             oss << "      </row>\n";
         }
@@ -764,16 +740,16 @@ private:
         if (!section.notes.empty()) {
             oss << "    <notes>\n";
             for (const auto& note : section.notes) {
-                oss << "      <note>" << escapeXml(machineNumbers(note)) << "</note>\n";
+                oss << "      <note>" << escapeXml(note) << "</note>\n";
             }
             oss << "    </notes>\n";
         }
         oss << "  </section>\n";
     }
 
-    if (!report.diagnostics.empty()) {
+    if (!xmlDiagnostics.empty()) {
         oss << "  <diagnostics>\n";
-        for (const auto& d : report.diagnostics) {
+        for (const auto& d : xmlDiagnostics) {
             oss << "    <diagnostic severity=\"" << escapeXml(severityLabel(d.severity))
                 << "\" ruleId=\"" << escapeXml(d.ruleId)
                 << "\" message=\"" << escapeXml(d.message) << "\"/>\n";
@@ -832,6 +808,23 @@ public:
         HydraulicReportKind kind,
         const Project& project,
         const HydraulicDesignReport& designReport) const override {
+        GeneratedReport report = buildReport(kind, project, designReport);
+        if (displayNumberFormat().decimalSeparator != '.') {
+            // Machine-readable twin for the XML export: same report built with '.'.
+            const ScopedDisplayNumberFormat machine('.');
+            GeneratedReport twin = buildReport(kind, project, designReport);
+            report.hasMachineForm = true;
+            report.machineSections = std::move(twin.sections);
+            report.machineDiagnostics = std::move(twin.diagnostics);
+        }
+        return report;
+    }
+
+private:
+    GeneratedReport buildReport(
+        HydraulicReportKind kind,
+        const Project& project,
+        const HydraulicDesignReport& designReport) const {
         GeneratedReport report;
         report.kind = kind;
         report.projectName = project.metadata.projectName;
@@ -888,6 +881,7 @@ public:
         return report;
     }
 
+public:
     std::string formatReport(
         const GeneratedReport& report,
         ReportExportFormat format) const override {

@@ -1413,22 +1413,19 @@ private slots:
         QVERIFY(rect != irrigation::core::kInvalidEntityId);
         vp->selectEntities({rect});
 
-        QString centrePrompt;
+        std::optional<irrigation::core::Point2D> dialogCentre;
         ModalResponder respond([&](QWidget* w) {
-            if (auto* in = qobject_cast<QInputDialog*>(w)) {
-                centrePrompt = in->textValue();
-                in->accept();
-                return true;
-            }
             if (auto* dlg = qobject_cast<irrigation::ui::RadialCopyDialog*>(w)) {
+                dialogCentre = dlg->center();
                 dlg->accept();
                 return true;
             }
             return false;
         });
         window.findChild<QAction*>(QStringLiteral("actionModifyCopyRadial"))->trigger();
-        QCOMPARE(respond.handled, 2);
-        QVERIFY2(centrePrompt.startsWith(QStringLiteral("10.000,0.000")), qPrintable(centrePrompt));
+        QCOMPARE(respond.handled, 1);
+        QVERIFY(dialogCentre.has_value());
+        QVERIFY(std::abs(dialogCentre->x - 10.0) < 1e-9 && std::abs(dialogCentre->y) < 1e-9);
 
         // Every copy is a rotation of the square about (10,0): its centre stays there.
         const auto& proj = window.projectService().currentProject();

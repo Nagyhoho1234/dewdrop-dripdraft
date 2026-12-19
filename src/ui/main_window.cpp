@@ -121,10 +121,12 @@ private:
 // "replace all layers" of the past: matching layers keep every field the user
 // did not change (unknown data, alpha, exact line width), renames go through
 // the core rename so entities, groups and overrides follow the layer.
-// Rows are matched by index when the row count is unchanged (edits/renames),
-// otherwise by name (added / removed rows; no rename inference).
+// Rows are matched through originalIndex (the dialog's row -> original layer
+// index, -1 for a new row) when available; otherwise by index when the row
+// count is unchanged (edits/renames), else by name (no rename inference).
 irrigation::core::Status mergeSettingsLayers(irrigation::core::Project& project,
                                              const std::vector<irrigation::core::Layer>& edited,
+                                             const std::vector<int>* originalIndex,
                                              const irrigation::core::IGeometryEditor* editor,
                                              std::vector<std::string>& warnings) {
     using irrigation::core::Layer;
@@ -143,12 +145,22 @@ irrigation::core::Status mergeSettingsLayers(irrigation::core::Project& project,
             target.color.a = alpha;
         }
         target.lineType = in.lineType;
-        // The dialog shows widths with one decimal; an unchanged display
-        // value must not round the stored width (0.25 -> 0.3).
-        const double shown = std::round(target.lineWidth * 10.0) / 10.0;
-        if (std::abs(in.lineWidth - target.lineWidth) > 1e-9 &&
-            std::abs(in.lineWidth - shown) > 1e-9) {
+        // The dialog returns the exact stored width for untouched rows, so any
+        // difference is a real user edit.
+        if (std::abs(in.lineWidth - target.lineWidth) > 1e-9) {
             target.lineWidth = in.lineWidth;
+        }
+    };
+    auto renameTo = [&](std::string& name, const std::string& wanted) {
+        if (wanted == name || wanted.empty()) {
+            return;
+        }
+        if (!editor) {
+            warnings.push_back("Layer \"" + name + "\" could not be renamed.");
+        } else if (auto st = editor->renameUserLayer(project, name, wanted); st.ok()) {
+            name = wanted;
+        } else {
+            warnings.push_back(st.message);
         }
     };
     auto findLayer = [&project](const std::string& name) -> Layer* {
@@ -159,18 +171,51 @@ irrigation::core::Status mergeSettingsLayers(irrigation::core::Project& project,
     };
 
     const std::vector<Layer> original = project.layers;
+    if (originalIndex && originalIndex->size() == edited.size()) {
+        std::vector<bool> kept(original.size(), false);
+        std::vector<std::size_t> newRows;
+        // Pass 1: edits and renames of existing layers.
+        for (std::size_t i = 0; i < edited.size(); ++i) {
+            const int idx = (*originalIndex)[i];
+            if (idx < 0 || static_cast<std::size_t>(idx) >= original.size()) {
+                newRows.push_back(i);
+                continue;
+            }
+            kept[static_cast<std::size_t>(idx)] = true;
+            std::string name = original[static_cast<std::size_t>(idx)].name;
+            renameTo(name, edited[i].name);
+            if (Layer* target = findLayer(name)) {
+                mergeFields(*target, edited[i]);
+            }
+        }
+        // Pass 2: removed layers, then new ones (frees names before reuse).
+        for (std::size_t k = 0; k < original.size(); ++k) {
+            if (kept[k]) {
+                continue;
+            }
+            if (!editor) {
+                warnings.push_back("Layer \"" + original[k].name + "\" could not be removed.");
+            } else if (auto st = editor->deleteUserLayer(project, original[k].name); !st.ok()) {
+                warnings.push_back(st.message);
+            }
+        }
+        for (const std::size_t i : newRows) {
+            if (!editor) {
+                warnings.push_back("Layer \"" + edited[i].name + "\" could not be added.");
+                continue;
+            }
+            Layer fresh = edited[i];
+            fresh.isBuiltIn = false;
+            if (auto st = editor->addUserLayer(project, fresh); !st.ok()) {
+                warnings.push_back(st.message);
+            }
+        }
+        return irrigation::core::Status::success();
+    }
     if (edited.size() == original.size()) {
         for (std::size_t i = 0; i < edited.size(); ++i) {
             std::string name = original[i].name;
-            if (edited[i].name != original[i].name && !edited[i].name.empty()) {
-                if (!editor) {
-                    warnings.push_back("Layer \"" + name + "\" could not be renamed.");
-                } else if (auto st = editor->renameUserLayer(project, name, edited[i].name); st.ok()) {
-                    name = edited[i].name;
-                } else {
-                    warnings.push_back(st.message);
-                }
-            }
+            renameTo(name, edited[i].name);
             if (Layer* target = findLayer(name)) {
                 mergeFields(*target, edited[i]);
             }
@@ -8070,36 +8115,18 @@ void MainWindow::onRadialCopyTriggered() {
         statusBar()->showMessage(tr("No entities selected."), kDefaultStatusMessageMs);
         return;
     }
-    RadialCopyDialog dlg(4, 360.0, this);
-    if (dlg.exec() != QDialog::Accepted) {
-        return;
-    }
-    // Rotation centre: defaults to the centre of the selection's extents
-    // (RadialCopyDialog has no centre field yet), editable in project units.
-    const auto& units = service_->currentProject().units;
+    // Rotation centre: defaults to the centre of the selection's extents,
+    // editable in the dialog.
     irrigation::core::Point2D defaultCentre{0.0, 0.0};
     if (const auto sel = planViewport_->selectionWorldBounds(); sel.valid) {
         defaultCentre = sel.center();
     }
-    const auto toDisp = [&](double m) {
-        return irrigation::core::convertLength(m, irrigation::core::LengthUnit::Meter, units.distance);
-    };
-    bool ok = false;
-    const QString centreText = QInputDialog::getText(
-        this, tr("Radial Copy"), tr("Centre X,Y (%1):").arg(lengthUnitSymbolText()),
-        QLineEdit::Normal,
-        QStringLiteral("%1,%2")
-            .arg(toDisp(defaultCentre.x), 0, 'f', 3)
-            .arg(toDisp(defaultCentre.y), 0, 'f', 3),
-        &ok);
-    if (!ok) {
+    RadialCopyDialog dlg(4, 360.0, this);
+    dlg.setCenter(defaultCentre);
+    if (dlg.exec() != QDialog::Accepted) {
         return;
     }
-    const auto centre = irrigation::core::parseCoordinatePair(centreText.toStdString(), units);
-    if (!centre.has_value()) {
-        showInteractiveError(tr("Radial Copy"), tr("Invalid centre X,Y."));
-        return;
-    }
+    const auto centre = std::optional<irrigation::core::Point2D>(dlg.center().value_or(defaultCentre));
     const auto ids = planViewport_->selectedEntityIds();
     const double span = dlg.spanAngleDeg();
     const int copies = dlg.copies();
@@ -8490,7 +8517,7 @@ void MainWindow::applySettingsSheetState(const SettingsSheetState& st) {
                 if (uiChanged) {
                     p.persistedUiSettingsJson = uiJson;
                 }
-                return mergeSettingsLayers(p, st.layers, editor, layerWarnings);
+                return mergeSettingsLayers(p, st.layers, &st.layerOriginalIndex, editor, layerWarnings);
             });
         if (!status.ok()) {
             labelSettings_ = previousLabels;
@@ -8533,17 +8560,8 @@ void MainWindow::loadSettingsSheetUiPreferences() {
 }
 
 void MainWindow::saveSettingsSheetUiPreferences() const {
-    QSettings s(QStringLiteral("IrrigationApp"), QStringLiteral("IrrigationApp"));
-    s.beginGroup(kSettingsSheetUiGroup);
-    s.setValue(QStringLiteral("fullCrosshairs"), uiPrefs_.fullCrosshairs);
-    s.setValue(QStringLiteral("showSnapAperture"), uiPrefs_.showSnapAperture);
-    s.setValue(QStringLiteral("showSnapPreview"), uiPrefs_.showSnapPreview);
-    s.setValue(QStringLiteral("showScrollBars"), uiPrefs_.showScrollBars);
-    s.setValue(QStringLiteral("multiselect"), uiPrefs_.multiselect);
-    s.setValue(QStringLiteral("zoomFactor"), uiPrefs_.zoomFactor);
-    s.setValue(QStringLiteral("hydraulicObjectInfo"), uiPrefs_.hydraulicObjectInfo);
-    s.setValue(QStringLiteral("debugObjectInfo"), uiPrefs_.debugObjectInfo);
-    s.endGroup();
+    // Same group and key set the dialog loads from (loadSavedUiPreferences).
+    SettingsSheetDialog::saveUiPreferences(uiPrefs_);
 }
 
 void MainWindow::registerBuiltInToolbar(QToolBar* tb,

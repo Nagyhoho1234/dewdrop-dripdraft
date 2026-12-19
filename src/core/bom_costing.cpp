@@ -64,11 +64,17 @@ PipeTakeoffCalculation computePipeTakeoff(
     out.zoneRoundedLengthM = roundHalfUpTolerant(l1);
 
     const bool perRoll = (pipeItem.priceBasis == PriceBasis::PerRoll);
+    // D-R2-2: rolls are the tolerant ceil of the REAL length incl. allowance (not
+    // of the rounded display length), for the normal and the Zone/Mainline BOM.
     const auto priceFor = [&](double length, int& rollsOut, double& costOut) {
         if (out.rollLengthM > 0.0 && out.rawLength3dM > 0.0) {
-            rollsOut = static_cast<int>(ceilTolerant(length / out.rollLengthM));
+            rollsOut = static_cast<int>(ceilTolerant(l1 / out.rollLengthM));
             costOut = perRoll ? static_cast<double>(rollsOut) * out.unitPrice
                               : static_cast<double>(rollsOut) * out.rollLengthM * out.unitPrice;
+        } else if (perRoll && out.rawLength3dM > 0.0) {
+            // D-R2-3: per-roll price but unknown roll length -> exactly 1 roll.
+            rollsOut = 1;
+            costOut = out.unitPrice;
         } else {
             rollsOut = 0;
             costOut = perRoll ? 0.0 : length * out.unitPrice;
@@ -77,9 +83,10 @@ PipeTakeoffCalculation computePipeTakeoff(
     priceFor(l2, out.wholeRolls, out.extendedCost);
     priceFor(out.zoneRoundedLengthM, out.zoneWholeRolls, out.zoneExtendedCost);
     if (perRoll && !(out.rollLengthM > 0.0) && out.rawLength3dM > 0.0) {
+        out.rollLengthMissing = true;
         out.warning = "Pipe '" + out.pipeId +
                       "' is priced per roll but its Pipe/Fitting Match entry has no Roll/Len; "
-                      "it cannot be priced and is costed at 0.";
+                      "it is costed as 1 roll.";
     }
 
     return out;
@@ -812,6 +819,7 @@ void accumulateEntityIntoBucket(const Project& project,
                                                          : calc.roundedLengthM;
                 line.unitLabel = "m";
                 line.rolls = useZoneRoundedPipeLength ? calc.zoneWholeRolls : calc.wholeRolls;
+                line.rollLengthMissing = calc.rollLengthMissing;
                 line.unitPrice = calc.unitPrice;
                 line.extendedPrice =
                     useZoneRoundedPipeLength ? calc.zoneExtendedCost : calc.extendedCost;
@@ -836,6 +844,7 @@ void accumulateEntityIntoBucket(const Project& project,
                                                          : calc.roundedLengthM;
                 line.unitLabel = "m";
                 line.rolls = useZoneRoundedPipeLength ? calc.zoneWholeRolls : calc.wholeRolls;
+                line.rollLengthMissing = calc.rollLengthMissing;
                 line.unitPrice = calc.unitPrice;
                 line.extendedPrice =
                     useZoneRoundedPipeLength ? calc.zoneExtendedCost : calc.extendedCost;
@@ -870,6 +879,17 @@ void accumulateEntityIntoBucket(const Project& project,
     }
 
     return items;
+}
+
+[[nodiscard]] std::string formatRollsCell(const BomLineItem& item) {
+    if (item.rolls <= 0) {
+        return "-";
+    }
+    std::string s = std::to_string(item.rolls);
+    if (item.rollLengthMissing) {
+        s += " (roll length missing)";
+    }
+    return s;
 }
 
 [[nodiscard]] std::string formatBomQuantity(const BomLineItem& item,
@@ -908,7 +928,8 @@ void appendFittingErrorsSection(const std::vector<JunctionFittingError>& errors,
         row.cells = {
             std::to_string(err.nodeId),
             entityTypeLabel(err.nodeType),
-            "(" + formatFixed(x, 2) + ", " + formatFixed(y, 2) + ")",
+            "(" + formatFixed(x, 2) + displayNumberFormat().listSeparator + " " +
+                formatFixed(y, 2) + ")",
             err.reason,
         };
         sec.rows.push_back(std::move(row));
@@ -1103,6 +1124,27 @@ public:
         const Project& project,
         const CostingReportOptions& options,
         const FittingSelectionReport* fittingReport) const override {
+        auto res = buildBomReport(kind, project, options, fittingReport);
+        if (res.ok() && displayNumberFormat().decimalSeparator != '.') {
+            // Machine-readable twin for the XML export: same report built with '.'.
+            const ScopedDisplayNumberFormat machine('.');
+            auto twin = buildBomReport(kind, project, options, fittingReport);
+            if (twin.ok()) {
+                auto& rep = res.value->report;
+                rep.hasMachineForm = true;
+                rep.machineSections = std::move(twin.value->report.sections);
+                rep.machineDiagnostics = std::move(twin.value->report.diagnostics);
+            }
+        }
+        return res;
+    }
+
+private:
+    Result<BomReportResult> buildBomReport(
+        BomReportKind kind,
+        const Project& project,
+        const CostingReportOptions& options,
+        const FittingSelectionReport* fittingReport) const {
         const CatalogIndex idx(project.catalog);
 
         BomReportResult result;
@@ -1166,7 +1208,7 @@ public:
                         item.supplierCode,
                         qtyStr,
                         unitSym,
-                        item.rolls > 0 ? std::to_string(item.rolls) : "-",
+                        formatRollsCell(item),
                     };
                     sec.rows.push_back(std::move(row));
                 }
@@ -1223,7 +1265,7 @@ public:
                             item.warehouseCode,
                             qtyStr,
                             unitSym,
-                            item.rolls > 0 ? std::to_string(item.rolls) : "-",
+                            formatRollsCell(item),
                         };
                         sec.rows.push_back(std::move(row));
                     }
@@ -1413,7 +1455,7 @@ public:
                         item.supplierCode,
                         qtyStr,
                         unitSym,
-                        item.rolls > 0 ? std::to_string(item.rolls) : "-",
+                        formatRollsCell(item),
                         formatCurrency(item.unitPrice),
                         formatCurrency(item.extendedPrice),
                     };

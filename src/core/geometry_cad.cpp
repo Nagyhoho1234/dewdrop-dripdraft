@@ -753,7 +753,8 @@ DirectEntryResult parseDirectEntry(const std::string& input,
             double lenUser = 0.0;
             double angDeg = 0.0;
             if (!parseStrictDouble(lhs, lenUser) || !parseStrictDouble(rhs.substr(1), angDeg)) {
-                result.errorMessage = "Invalid polar direct entry format (expected L,<angle).";
+                result.errorMessage = std::string("Invalid polar direct entry format (expected L") +
+                                      displayNumberFormat().listSeparator + "<angle).";
                 return result;
             }
             const double distM = convertLength(lenUser, units.distance, LengthUnit::Meter);
@@ -770,7 +771,8 @@ DirectEntryResult parseDirectEntry(const std::string& input,
         double xUser = 0.0;
         double yUser = 0.0;
         if (!parseStrictDouble(lhs, xUser) || !parseStrictDouble(rhs, yUser)) {
-            result.errorMessage = "Invalid coordinate entry format (expected X,Y).";
+            result.errorMessage = std::string("Invalid coordinate entry format (expected X") +
+                                  displayNumberFormat().listSeparator + "Y).";
             return result;
         }
         double xm = convertLength(xUser, units.distance, LengthUnit::Meter);
@@ -789,7 +791,9 @@ DirectEntryResult parseDirectEntry(const std::string& input,
 
     double lenUser = 0.0;
     if (!parseStrictDouble(s, lenUser)) {
-        result.errorMessage = "Invalid distance entry (expected L, L,<angle, or X,Y).";
+        const char ls = displayNumberFormat().listSeparator;
+        result.errorMessage = std::string("Invalid distance entry (expected L, L") + ls +
+                              "<angle, or X" + ls + "Y).";
         return result;
     }
     const double distM = convertLength(lenUser, units.distance, LengthUnit::Meter);

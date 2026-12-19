@@ -111,3 +111,55 @@ TEST_CASE("Coordinate entry with decimal point keeps ',' and ';' as pair separat
     REQUIRE(b.has_value());
     CHECK_NEAR(b->x, 2.5, 1e-12);
 }
+
+TEST_CASE("Display number format: U+2212 minus parses, huge values, significant digits, pairs") {
+    {
+        DisplayFormatGuard g(',');
+        auto m = parseDisplayNumber("\xE2\x88\x92" "12,5");
+        REQUIRE(m.has_value());
+        CHECK(*m == -12.5);
+        auto e = parseDisplayNumber("1,5e\xE2\x88\x92" "3");
+        REQUIRE(e.has_value());
+        CHECK_NEAR(*e, 0.0015, 1e-15);
+        CHECK(!(parseDisplayNumber("\xE2\x88\x92\xE2\x88\x92" "1").has_value()));
+        CHECK(!(parseDisplayNumber("\xE2\x88").has_value()));
+        // Huge magnitude: 2^700 (exact in binary) has 211 integer digits "52601359...1376";
+        // it must not collapse to "-".
+        const std::string big = formatDisplayFixed(std::ldexp(1.0, 700), 2);
+        CHECK(big.size() == 211 + 1 + 2);
+        CHECK(big.substr(0, 8) == "52601359");
+        CHECK(big.substr(big.size() - 7) == "1376,00");
+        CHECK(formatDisplayFixed(-1e300, 0).size() >= 301);
+        CHECK(formatDisplayFixed(-1e300, 0) != "-");
+        CHECK(formatDisplaySignificant(1234.5678, 6) == "1234,57");
+        CHECK(formatDisplaySignificant(0.000123456, 3) == "0,000123");
+        CHECK(formatDisplaySignificant(-0.0, 3) == "0");
+        CHECK(formatDisplaySignificant(std::numeric_limits<double>::infinity(), 3) == "-");
+        CHECK(formatDisplayPair(1.5, -2.25, 2) == "1,50; -2,25");
+    }
+    {
+        DisplayFormatGuard g('.');
+        CHECK(formatDisplaySignificant(1234.5678, 6) == "1234.57");
+        CHECK(formatDisplaySignificant(1e-7, 3) == "1e-07");
+        CHECK(formatDisplayPair(1.5, -2.25, 2) == "1.50, -2.25");
+    }
+}
+
+TEST_CASE("Direct entry error texts name the current list separator") {
+    const UnitSettings metric = UnitSettings::fromPreset(UnitPreset::Metric);
+    {
+        DisplayFormatGuard g(',');
+        auto a = parseDirectEntry("x;1", {0.0, 0.0}, 0.0, metric);
+        CHECK(!a.ok);
+        CHECK(a.errorMessage.find("expected X;Y") != std::string::npos);
+        auto p = parseDirectEntry("x;<5", {0.0, 0.0}, 0.0, metric);
+        CHECK(p.errorMessage.find("expected L;<angle") != std::string::npos);
+        auto d = parseDirectEntry("x", {0.0, 0.0}, 0.0, metric);
+        CHECK(d.errorMessage.find("L;<angle, or X;Y") != std::string::npos);
+    }
+    {
+        DisplayFormatGuard g('.');
+        auto a = parseDirectEntry("x,1", {0.0, 0.0}, 0.0, metric);
+        CHECK(a.errorMessage.find("expected X,Y") != std::string::npos);
+    }
+}

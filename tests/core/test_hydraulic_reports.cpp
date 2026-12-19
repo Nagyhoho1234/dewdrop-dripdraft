@@ -1110,11 +1110,27 @@ TEST_CASE("P3: every human-readable format localizes numbers, XML stays machine-
     const std::string tsv = gen->formatReport(rep, ReportExportFormat::Tsv);
     CHECK(tsv.find("Zone A1,5 a;b\t12,34\n") != std::string::npos);
 
-    // XML (interchange): always '.', free text such as zone names untouched.
+    // XML (interchange): generated from the machine-formatted twin ('.'); free text
+    // such as "Zone A1,5 a;b" is verbatim (no digit,digit guessing).
+    GeneratedReport twin = rep;
+    twin.sections[0].metadata = {{"Total", "12.34 m"}};
+    twin.sections[0].rows[0].cells = {"Zone A1,5 a;b", "12.34"};
+    twin.sections[0].notes = {"Flow is 1.25 L/s"};
+    rep.hasMachineForm = true;
+    rep.machineSections = twin.sections;
+    rep.machineDiagnostics.push_back(Diagnostic{DiagnosticSeverity::Warning, ErrorCode::Ok, "R1",
+                                                "Pressure 3.50 m too low", std::nullopt, std::nullopt});
     const std::string xml = gen->formatReport(rep, ReportExportFormat::Xml);
     CHECK(xml.find(">12.34</cell>") != std::string::npos);
     CHECK(xml.find("value=\"12.34 m\"") != std::string::npos);
     CHECK(xml.find("1.25 L/s") != std::string::npos);
     CHECK(xml.find("Zone A1,5 a;b") != std::string::npos);
+    CHECK(xml.find("message=\"Pressure 3.50 m too low\"") != std::string::npos);
     CHECK(xml.find("12,34") == std::string::npos);
+
+    // A report without a machine twin is emitted verbatim (nothing is rewritten).
+    rep.hasMachineForm = false;
+    const std::string verbatim = gen->formatReport(rep, ReportExportFormat::Xml);
+    CHECK(verbatim.find(">12,34</cell>") != std::string::npos);
+    CHECK(verbatim.find("Zone A1,5 a;b") != std::string::npos);
 }

@@ -113,9 +113,15 @@ std::string formatDouble(double value, std::optional<double> step) {
 }
 
 // Parses a number typed by the user inside a label template (operand, ;step) or
-// an attribute tag: accepts '.' and the display decimal separator.
+// an attribute tag. Templates and tags are project data: '.' AND ',' are always
+// accepted as the decimal separator, whatever the display locale is (';' separates
+// the step and ',' is not used elsewhere in the grammar). Only output is localized.
 std::optional<double> parseTemplateNumber(std::string_view sv) {
-    return parseDisplayNumber(sv);
+    std::string body(sv);
+    for (char& c : body) {
+        if (c == ',') c = '.';
+    }
+    return parseDisplayNumber(body);
 }
 
 // Machine-format parse ('.' only); used for the AUTO_LABEL metadata attributes.
@@ -354,13 +360,14 @@ std::vector<std::string> splitUserAttributeEntries(const std::string& raw) {
     return entries;
 }
 
-std::string lookupUserTag(const std::string& raw, const std::string& tag) {
+// Finds a user tag; nullopt when the tag is absent (an empty value is still found).
+std::optional<std::string> findUserTag(const std::string& raw, const std::string& tag) {
     std::string key = trimAscii(tag);
     if (key.size() >= 2 && key.front() == '<' && key.back() == '>') {
         key = trimAscii(key.substr(1, key.size() - 2));
     }
     if (key.empty()) {
-        return {};
+        return std::nullopt;
     }
     const std::string upperKey = toUpperAscii(key);
 
@@ -389,7 +396,11 @@ std::string lookupUserTag(const std::string& raw, const std::string& tag) {
             return trimAscii(entry.substr(eq + 1));
         }
     }
-    return {};
+    return std::nullopt;
+}
+
+std::string lookupUserTag(const std::string& raw, const std::string& tag) {
+    return findUserTag(raw, tag).value_or(std::string{});
 }
 
 // ---------- Hydraulic design report lookup helpers ----------
@@ -1091,7 +1102,7 @@ std::string evaluateTemplateWithData(const std::string& templateText,
                 std::size_t n = 0;
                 while (n < stepStr.size() &&
                        (std::isdigit(static_cast<unsigned char>(stepStr[n])) ||
-                        stepStr[n] == '.' || stepStr[n] == displayNumberFormat().decimalSeparator)) {
+                        stepStr[n] == '.' || stepStr[n] == ',')) {
                     ++n;
                 }
                 if (n + 2 < stepStr.size() &&
@@ -1157,8 +1168,12 @@ std::string evaluateTemplateWithData(const std::string& templateText,
             }
             // USER<TAG> may be the left operand; a tag containing an operator
             // character that does not resolve to a number stays a plain tag.
+            // An exact tag-name match always wins over arithmetic (#USERA-B# with
+            // tags A and A-B reads tag "A-B").
+            const bool exactUserTag =
+                startsUser && findUserTag(data.userAttributes, trimAscii(expr.substr(4))).has_value();
             const bool userLhsNumeric =
-                startsUser && opPos != std::string::npos && opPos > 4 &&
+                startsUser && !exactUserTag && opPos != std::string::npos && opPos > 4 &&
                 resolveNumericPlanKeywordRaw(expr.substr(0, opPos), data, units)
                     .has_value();
             if (opPos != std::string::npos && (!startsUser || userLhsNumeric)) {
@@ -1998,7 +2013,8 @@ double roundToStep(double value, double step) {
     // Half-way cases must round away from zero even though value/step is
     // inexact (0.35/0.1 = 3.4999999999999996): nudge by a relative epsilon.
     const double q = value / step;
-    const double eps = 1e-9 * std::max(1.0, std::abs(q));
+    // Capped: a purely relative eps reaches 0.5 at q = 5e8 and would round .4 up.
+    const double eps = std::min(1e-9 * std::max(1.0, std::abs(q)), 1e-6);
     return std::round(q + (q < 0.0 ? -eps : eps)) * step;
 }
 

@@ -789,3 +789,88 @@ TEST_CASE("Labeling: decimal-comma display separator in label text and template 
     // Stored label metadata stays machine-format ('.').
     CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0,5#", proj, pipeId), std::string("12,5"));
 }
+
+namespace {
+struct LabelFormatGuard {
+    DisplayNumberFormat saved = displayNumberFormat();
+    explicit LabelFormatGuard(char sep) { setDisplayNumberFormat(makeDisplayNumberFormat(sep)); }
+    ~LabelFormatGuard() { setDisplayNumberFormat(saved); }
+};
+
+// Pipe of 12.5 m with the given user attributes.
+struct PortablePipe {
+    Project proj = makeLabelTestProject();
+    EntityId pipeId = 0;
+    explicit PortablePipe(const std::string& attrs) {
+        HydraulicJunctionEntity j1;
+        j1.position = {0.0, 0.0};
+        const EntityId j1Id = proj.addEntity(j1);
+        HydraulicJunctionEntity j2;
+        j2.position = {12.5, 0.0};
+        const EntityId j2Id = proj.addEntity(j2);
+        PipeEntity pipe;
+        pipe.startNodeId = j1Id;
+        pipe.endNodeId = j2Id;
+        pipe.catalogPipeId = "P-PVC-25";
+        pipe.base.userAttributes = attrs;
+        pipeId = proj.addEntity(pipe);
+    }
+};
+}  // namespace
+
+TEST_CASE("Labeling: templates and numeric tags are portable across display locales (decimal comma authored, '.' display)") {
+    LabelFormatGuard g('.');
+    PortablePipe p("DEPTH=0,75;W=0,5");
+    // Operands, ;step and DEPTH/USER values with ',' parse under a '.' display format.
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH*1,5#", p.proj, p.pipeId), std::string("18.75"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH+[0,25]#", p.proj, p.pipeId), std::string("12.75"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0,1*1,5#", p.proj, p.pipeId), std::string("18.8"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0,5#", p.proj, p.pipeId), std::string("12.5"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH-[#DEPTH#]#", p.proj, p.pipeId), std::string("11.75"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#DEPTH;0.01##DEPTHUNIT#", p.proj, p.pipeId), std::string("0.75m"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#USERW*2#", p.proj, p.pipeId), std::string("1"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH-[#USERW#]#", p.proj, p.pipeId), std::string("12"));
+}
+
+TEST_CASE("Labeling: templates and numeric tags are portable across display locales ('.' authored, decimal-comma display)") {
+    LabelFormatGuard g(',');
+    PortablePipe p("DEPTH=0.75;W=0.5");
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH*1.5#", p.proj, p.pipeId), std::string("18,75"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0.1*1.5#", p.proj, p.pipeId), std::string("18,8"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH-[#DEPTH#]#", p.proj, p.pipeId), std::string("11,75"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#USERW*2#", p.proj, p.pipeId), std::string("1"));
+    // Comma-authored tags too.
+    PortablePipe q("DEPTH=0,75");
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH-[#DEPTH#]#", q.proj, q.pipeId), std::string("11,75"));
+}
+
+TEST_CASE("Labeling: roundToStep epsilon is capped for large quotients") {
+    CHECK_NEAR(roundToStep(500000000.4, 1.0), 500000000.0, 1e-6);
+    CHECK_NEAR(roundToStep(-500000000.4, 1.0), -500000000.0, 1e-6);
+    CHECK_NEAR(roundToStep(0.35, 0.1), 0.4, 1e-12);  // half-way nudge still works
+    CHECK_NEAR(roundToStep(2.5, 1.0), 3.0, 1e-12);
+
+    LabelFormatGuard g('.');
+    HydraulicJunctionEntity j1;
+    j1.position = {0.0, 0.0};
+    HydraulicJunctionEntity j2;
+    j2.position = {1234.5678, 0.0};
+    Project proj = makeLabelTestProject();
+    const EntityId a = proj.addEntity(j1);
+    const EntityId b = proj.addEntity(j2);
+    PipeEntity pipe;
+    pipe.startNodeId = a;
+    pipe.endNodeId = b;
+    pipe.catalogPipeId = "P-PVC-25";
+    const EntityId pipeId = proj.addEntity(pipe);
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0.000001#", proj, pipeId), std::string("1234.567800"));
+}
+
+TEST_CASE("Labeling: exact USER tag name wins over arithmetic") {
+    LabelFormatGuard g('.');
+    PortablePipe p("A=3;A-B=5");
+    CHECK_EQ(evaluateEntityLabelTemplate("#USERA-B#", p.proj, p.pipeId), std::string("5"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#USERA#", p.proj, p.pipeId), std::string("3"));
+    // Without a tag "B" the tag "A" minus 2 is still arithmetic.
+    CHECK_EQ(evaluateEntityLabelTemplate("#USERA-2#", p.proj, p.pipeId), std::string("1"));
+}

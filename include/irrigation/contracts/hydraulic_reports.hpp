@@ -67,6 +67,14 @@ struct GeneratedReport {
     std::vector<ReportSection> sections;
     std::vector<Diagnostic> diagnostics;
 
+    // Machine-readable twin of `sections` / `diagnostics`, built by the generator
+    // with '.' as decimal separator. Only filled (hasMachineForm) when the display
+    // decimal separator at generation time was not '.'; the XML export uses it and
+    // otherwise emits the display strings verbatim. Free text is never rewritten.
+    bool hasMachineForm = false;
+    std::vector<ReportSection> machineSections;
+    std::vector<Diagnostic> machineDiagnostics;
+
     bool operator==(const GeneratedReport& other) const = default;
 };
 

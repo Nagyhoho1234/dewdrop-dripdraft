@@ -1,9 +1,11 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <string>
 #include <vector>
 
 #include "irrigation/contracts/curve_fitting.hpp"
+#include "irrigation/contracts/number_format.hpp"
 #include "test_harness.hpp"
 
 using namespace irrigation::core;
@@ -46,21 +48,39 @@ TEST_CASE("CurveFit outlet flow constant PC n=0 and fallback") {
     CHECK_NEAR(resConst.value->rSquared, 1.0, 1e-9);
     CHECK(!resConst.value->lowRSquaredWarning);
 
-    // Strongly non-power data where log-log fit has power r^2 < 0 in original y-space:
-    // horizontal constant fallback is strictly better and must be selected. The horizontal
-    // fit uses the uncentred metric (METHODS 2.3 item 5): hand value
-    // 1 - sum((y-25.75)^2)/sum(y^2) = 1 - 7350.75/10003 = 2652.25/10003.
+    // D-R2-4: strongly scattered data (flows 1, 100, 1, 1: CV ~ 170 % >> 5 %) is NOT a
+    // pressure-compensating emitter: no flat fallback, power fit + low-R^2 warning.
     std::vector<DataPoint> badPower = {
         {1.0, 1.0}, {2.0, 100.0}, {3.0, 1.0}, {4.0, 1.0}
     };
     auto resFallback = fitter->fitOutletFlow(badPower);
     REQUIRE(resFallback.ok());
-    CHECK(resFallback.value->usedConstantFallback);
-    CHECK_NEAR(resFallback.value->coeffA, 25.75, 1e-6);
-    CHECK_NEAR(resFallback.value->coeffB, 0.0, 1e-6);
-    CHECK_NEAR(resFallback.value->rSquared, 2652.25 / 10003.0, 1e-9);
+    CHECK(!resFallback.value->usedConstantFallback);
     CHECK(resFallback.value->lowRSquaredWarning);
     CHECK(!resFallback.value->warningMessage.empty());
+
+    // Probe case from the review: flows 1.0, 1.5, 1.2, 1.9 at 10..25 m (population
+    // CV = 0.3391/1.4 = 24 %) must not be turned into a constant.
+    // ln-ln slope by hand: Sxy/Sxx = 0.2595/0.4694 = 0.553 (> 0.3).
+    std::vector<DataPoint> rising = {
+        {10.0, 1.0}, {15.0, 1.5}, {20.0, 1.2}, {25.0, 1.9}
+    };
+    auto resRising = fitter->fitOutletFlow(rising);
+    REQUIRE(resRising.ok());
+    CHECK(!resRising.value->usedConstantFallback);
+    CHECK(resRising.value->coeffB > 0.3);
+
+    // CV exactly around the 5 % limit: flows 9, 10, 11 -> pop. sd = 0.8165, CV = 8.2 % -> power.
+    // flows 9.8, 10, 10.2 -> sd = 0.1633, CV = 1.6 % and a poor power fit -> flat allowed.
+    std::vector<DataPoint> cv8 = {{10.0, 11.0}, {20.0, 9.0}, {30.0, 10.0}};
+    auto resCv8 = fitter->fitOutletFlow(cv8);
+    REQUIRE(resCv8.ok());
+    CHECK(!resCv8.value->usedConstantFallback);
+    std::vector<DataPoint> cv1 = {{10.0, 10.2}, {20.0, 9.8}, {30.0, 10.0}};
+    auto resCv1 = fitter->fitOutletFlow(cv1);
+    REQUIRE(resCv1.ok());
+    CHECK(resCv1.value->usedConstantFallback);
+    CHECK_NEAR(resCv1.value->coeffA, 10.0, 1e-9);
 
     // Noisy flat data (a pressure-compensating emitter): the power fit has low centred R^2,
     // but the horizontal line (n = 0) must be selected with the uncentred metric.
@@ -237,4 +257,19 @@ TEST_CASE("DEC-03 single-outlet intensity regression") {
     CHECK_NEAR(computeSingleOutletIntensityMmh(0.0, radiusM, 90.0), 0.0, 1e-12);
     CHECK_NEAR(computeSingleOutletIntensityMmh(flowLh, -1.0, 90.0), 0.0, 1e-12);
     CHECK_NEAR(computeSingleOutletIntensityMmh(flowLh, radiusM, 0.0), 0.0, 1e-12);
+}
+
+TEST_CASE("CurveFit low-R^2 warning text uses the display decimal separator") {
+    const DisplayNumberFormat saved = displayNumberFormat();
+    setDisplayNumberFormat(makeDisplayNumberFormat(','));
+    auto fitter = createCurveFitter();
+    std::vector<DataPoint> scattered = {{1.0, 1.0}, {2.0, 100.0}, {3.0, 1.0}, {4.0, 1.0}};
+    auto res = fitter->fitOutletRadius(scattered);
+    setDisplayNumberFormat(saved);
+    REQUIRE(res.ok());
+    REQUIRE(res.value->lowRSquaredWarning);
+    const std::string& msg = res.value->warningMessage;
+    CHECK(msg.find("< 0,90)") != std::string::npos);
+    CHECK(msg.find('.') == std::string::npos || msg.find("Verify input data points.") != std::string::npos);
+    CHECK(msg.find("0.9") == std::string::npos);
 }

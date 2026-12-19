@@ -263,6 +263,8 @@ struct PortKeyHash {
 
 struct Solution {
     std::vector<SelectedFittingRecord> records;
+    // Unit price of each distinct item (needed to re-cost a truncated list).
+    std::vector<std::pair<CatalogItemId, double>> unitPrices;
     double totalCost = 0.0;
     int totalElements = 0;
     int assemblyCount = 0;
@@ -286,6 +288,7 @@ struct Solution {
         rec.itemId = id;
         rec.quantity = qty;
         records.push_back(std::move(rec));
+        unitPrices.emplace_back(id, unitPrice);
     }
 
     void mergeFrom(const Solution& other) {
@@ -303,7 +306,32 @@ struct Solution {
             }
             if (!merged) {
                 records.push_back(rec);
+                unitPrices.emplace_back(rec.itemId, other.unitPriceOf(rec.itemId));
             }
+        }
+    }
+
+    [[nodiscard]] double unitPriceOf(const CatalogItemId& id) const {
+        for (const auto& [pid, price] : unitPrices) {
+            if (pid == id) {
+                return price;
+            }
+        }
+        return 0.0;
+    }
+
+    // Keeps only the first maxRecords distinct items and re-costs the solution so
+    // totalCost matches the records actually retained.
+    void truncate(std::size_t maxRecords) {
+        if (records.size() <= maxRecords) {
+            return;
+        }
+        records.resize(maxRecords);
+        totalCost = 0.0;
+        totalElements = 0;
+        for (const auto& rec : records) {
+            totalCost += unitPriceOf(rec.itemId) * static_cast<double>(rec.quantity);
+            totalElements += rec.quantity;
         }
     }
 
@@ -859,6 +887,19 @@ int stripCollinearJunctions(Project& project) {
             matchRules[m.pipeType] = &m;
         }
 
+        // Nodes referenced by non-pipe entities (tape inlets, wires) must survive:
+        // deleting them would leave dangling references.
+        std::unordered_set<EntityId> referencedNodes;
+        for (const auto& [uid, ent] : project.entities) {
+            (void)uid;
+            if (const auto* tape = std::get_if<TapeEntity>(&ent)) {
+                referencedNodes.insert(tape->startNodeId);
+            } else if (const auto* wire = std::get_if<WireEntity>(&ent)) {
+                referencedNodes.insert(wire->startNodeId);
+                referencedNodes.insert(wire->endNodeId);
+            }
+        }
+
         auto hasDuplicatePipe = [&](EntityId a, EntityId b, EntityId ignore1,
                                     EntityId ignore2) {
             for (const auto& [uid, ent] : project.entities) {
@@ -877,7 +918,7 @@ int stripCollinearJunctions(Project& project) {
 
         for (const auto& [jId, ent] : project.entities) {
             const auto* junc = std::get_if<HydraulicJunctionEntity>(&ent);
-            if (junc == nullptr || junc->permanent) {
+            if (junc == nullptr || junc->permanent || referencedNodes.contains(jId)) {
                 continue;
             }
             auto itAdj = nodePipes.find(jId);
@@ -1974,7 +2015,7 @@ public:
             if (outcome.solved) {
                 outcome.solution.canonicalize();
                 if (outcome.solution.records.size() > kMaxDistinctFittingsPerJunction) {
-                    outcome.solution.records.resize(kMaxDistinctFittingsPerJunction);
+                    outcome.solution.truncate(kMaxDistinctFittingsPerJunction);
                     const std::string capMsg =
                         "Junction exceeds limit of 40 distinct fittings (REQ-LIM-001); "
                         "excess fittings truncated.";

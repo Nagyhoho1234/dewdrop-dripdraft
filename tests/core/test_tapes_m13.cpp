@@ -284,3 +284,49 @@ TEST_CASE("M13 Tape: Iteration uses Darcy-Weisbach independent of roughnessC and
     CHECK(sDense.result.minEmitterPressureM < 12.0);
     CHECK(sDense.result.maxEmitterPressureM <= 12.0 + 1e-3);
 }
+
+TEST_CASE("M13 Tape: hand-computed Darcy-Weisbach friction and barb loss for a single emitter (§6.1)") {
+    // Pressure-compensating emitter (n = 0) => q = K independent of pressure, so the
+    // inlet-to-emitter head difference is exactly the segment friction + barb loss.
+    // nu = 1.13e-6 m^2/s, g = 9.80665 m/s^2 (hand-computed values below).
+    TapeCatalogItem lam = makeEurodripTape(0.0);
+    lam.emitterIndexN = 0.0;
+    lam.emitterConstantK = 3.6;        // 3.6 L/h = 1e-6 m^3/s
+    lam.actualDiameterMm = 4.0;        // v = 0.0795775 m/s, Re = 281.69 (laminar)
+    lam.emitterSpacingM = 10.0;        // one emitter at the tail of a 10 m tape
+    const std::vector<Point3D> run10 = {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}};
+    const auto sLam = solveTapeLateralIteration(lam, 5.0, run10, 200);
+    REQUIRE(sLam.result.converged);
+    CHECK_EQ(sLam.result.emitterCount, 1);
+    CHECK_NEAR(sLam.result.totalFlowLs, 1e-3, 1e-12);
+    // f = 64/Re = 0.2272; hf = f * (L/D) * v^2/(2g) = 0.1833909 m
+    CHECK_NEAR(sLam.result.inletPressureActualM - sLam.result.minEmitterPressureM,
+               0.1833909, 2e-4);
+
+    TapeCatalogItem turb = makeEurodripTape(0.5);
+    turb.emitterIndexN = 0.0;
+    turb.emitterConstantK = 1800.0;    // 0.5 L/s
+    turb.actualDiameterMm = 16.0;      // v = 2.48680 m/s, Re = 35211 (turbulent)
+    turb.emitterSpacingM = 1.0;
+    const std::vector<Point3D> run1 = {{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}};
+    const auto sTurb = solveTapeLateralIteration(turb, 5.0, run1, 200);
+    REQUIRE(sTurb.result.converged);
+    CHECK_EQ(sTurb.result.emitterCount, 1);
+    // Swamee-Jain smooth pipe: f = 0.25 / log10(5.74 / Re^0.9)^2 = 0.0225031
+    // hf = 0.4434581 m; barb = Kd * v^2/(2g) = 0.5 * 0.3153041 = 0.1576521 m
+    CHECK_NEAR(sTurb.result.inletPressureActualM - sTurb.result.minEmitterPressureM,
+               0.4434581 + 0.1576521, 2e-4);
+}
+
+TEST_CASE("M13 Tape: tape rising above its inlet head never reports > 100% pressure variation") {
+    // Hump 5 m high in the middle of a 20 m tape fed at only 3 m inlet head: the
+    // stations near the crest are below atmospheric (no discharge).
+    TapeCatalogItem t = makeEurodripTape(0.0);
+    const std::vector<Point3D> hump = {{0.0, 0.0, 0.0}, {10.0, 0.0, 5.0}, {20.0, 0.0, 0.0}};
+    const auto sol = solveTapeLateralIteration(t, 3.0, hump, 200);
+    REQUIRE(sol.result.converged);
+    CHECK(sol.result.minEmitterPressureM < 0.0);
+    // (Max - Min) / Max with the non-discharging minimum floored at 0 => exactly 100 %.
+    CHECK(sol.result.pressureVariationPct <= 100.0 + 1e-9);
+    CHECK_NEAR(sol.result.pressureVariationPct, 100.0, 1e-9);
+}

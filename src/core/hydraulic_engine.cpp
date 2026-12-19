@@ -241,16 +241,34 @@ CatalogLookup buildCatalogLookup(const CatalogSnapshot& catalog,
 
     auto collectPool = [&](char code, const char* label,
                            std::vector<PipeCatalogItem>& out) {
+        // Unusable items (no bore / roughness) must not consume one of the 40 slots.
         std::vector<PipeCatalogItem> all;
         for (const auto& p : catalog.pipes) {
-            if (usageContains(p.base.usageCode, code)) {
+            if (usageContains(p.base.usageCode, code) &&
+                std::isfinite(p.actualDiameterMm) && p.actualDiameterMm > 0.0 &&
+                std::isfinite(p.roughnessC) && p.roughnessC > 0.0) {
                 all.push_back(p);
             }
         }
+        // METHODS_AND_ALGORITHMS.md §4.1 #2 default catalog sort order:
+        // [Order], [Pipe Type], [Nominal Diameter], [Allowable Pressure],
+        // [Description] (stable id as the final deterministic tie-break).
         std::stable_sort(all.begin(), all.end(),
                          [](const PipeCatalogItem& a, const PipeCatalogItem& b) {
                              if (a.base.sortOrder != b.base.sortOrder) {
                                  return a.base.sortOrder < b.base.sortOrder;
+                             }
+                             if (a.pipeType != b.pipeType) {
+                                 return a.pipeType < b.pipeType;
+                             }
+                             if (a.nominalDiameterMm != b.nominalDiameterMm) {
+                                 return a.nominalDiameterMm < b.nominalDiameterMm;
+                             }
+                             if (a.allowablePressureM != b.allowablePressureM) {
+                                 return a.allowablePressureM < b.allowablePressureM;
+                             }
+                             if (a.base.description != b.base.description) {
+                                 return a.base.description < b.base.description;
                              }
                              return a.base.id < b.base.id;
                          });
@@ -319,6 +337,7 @@ struct WorkingEdge {
     double assignedAllowablePressureM = 0.0;
     bool zeroFlowSentinel = false;
     bool exceedsMaxVelocity = false;
+    bool noCandidate = false;  // computer-sized but no catalog pipe for its usage
 };
 
 struct WorkingSubgraph {
@@ -453,9 +472,12 @@ bool hasParallelEdge(const WorkingSubgraph& g, EntityId u, EntityId v,
 }
 
 // Removes non-permanent collinear 2-pipe HydraulicJunction nodes in the
-// working graph copy only (never mutates user entities).
+// working graph copy only (never mutates user entities). Nodes in
+// protectedNodes (e.g. tape inlets, which carry demand but are not graph
+// edges) are never removed.
 void stripCollinearJunctions(WorkingSubgraph& g,
-                             const std::unordered_map<EntityId, NodeInfo>& nodeInfos) {
+                             const std::unordered_map<EntityId, NodeInfo>& nodeInfos,
+                             const std::unordered_set<EntityId>& protectedNodes) {
     bool changed = true;
     while (changed) {
         changed = false;
@@ -470,7 +492,8 @@ void stripCollinearJunctions(WorkingSubgraph& g,
                 continue;
             }
             const NodeInfo& info = infoIt->second;
-            if (info.type != EntityType::HydraulicJunction || info.permanent) {
+            if (info.type != EntityType::HydraulicJunction || info.permanent ||
+                protectedNodes.contains(vId)) {
                 continue;
             }
             if (g.adj[i].size() != 2) {
@@ -546,7 +569,8 @@ WorkingSubgraph buildWorkingSubgraph(
     const std::vector<EntityId>& pipeIds,
     const Project& project,
     const std::unordered_map<EntityId, NodeInfo>& nodeInfos,
-    const CatalogLookup& lk) {
+    const CatalogLookup& lk,
+    const std::unordered_set<EntityId>& protectedNodes) {
     WorkingSubgraph g;
     g.rootNodeId = rootId;
     g.nodes = nodeIds;
@@ -597,7 +621,7 @@ WorkingSubgraph buildWorkingSubgraph(
     }
 
     rebuildWorkingAdjacency(g);
-    stripCollinearJunctions(g, nodeInfos);
+    stripCollinearJunctions(g, nodeInfos, protectedNodes);
     return g;
 }
 
@@ -1149,19 +1173,28 @@ public:
         std::unordered_map<EntityId, std::vector<RawAdjEdge>> rawAdj;
 
         bool hasTerrainEntities = false;
+        // Tape inlet nodes carry demand without being pipe-graph edges, so they
+        // must survive collinear-junction stripping.
+        std::unordered_set<EntityId> tapeInletNodes;
         for (const auto& [uid, ent] : project.entities) {
             const EntityType type = getEntityType(ent);
             if (type == EntityType::Contour || type == EntityType::SpotHeight) {
                 hasTerrainEntities = true;
+            }
+            if (const auto* tape = std::get_if<TapeEntity>(&ent)) {
+                tapeInletNodes.insert(tape->startNodeId);
             }
             if (isHydraulicNodeType(type)) {
                 NodeInfo info;
                 info.id = uid;
                 info.type = type;
                 info.pos = getHydraulicNodePos(ent);
+                // Elevations come from a single source per run (see the DEC-08
+                // block below): all 0 on a flat run, all terrain-sampled otherwise.
+                // A cached junction elevation is never mixed with z = 0 nodes.
+                info.elevationM = 0.0;
                 if (const auto* j = std::get_if<HydraulicJunctionEntity>(&ent)) {
                     info.permanent = j->permanent;
-                    info.elevationM = j->elevationM.value_or(0.0);
                 } else {
                     info.permanent = true;
                 }
@@ -1187,6 +1220,8 @@ public:
         std::sort(pipeIds.begin(), pipeIds.end());
 
         report.isFlatProject = !hasTerrainEntities;
+        const bool useTerrainElevations =
+            options.interpolateElevations && hasTerrainEntities;
 
         // Water supply count check.
         if (waterSupplyIds.empty()) {
@@ -1566,12 +1601,30 @@ public:
             hardValidationError = true;
         }
 
+        // DES 499: tapes must not be connected directly to control valves. This is
+        // an Error, so it blocks the run like every other topology error.
+        for (const auto& [tid, tent] : project.entities) {
+            const auto* tape = std::get_if<TapeEntity>(&tent);
+            if (tape == nullptr) {
+                continue;
+            }
+            const auto nIt = nodeInfos.find(tape->startNodeId);
+            if (nIt != nodeInfos.end() && nIt->second.type == EntityType::ControlValve) {
+                addDiag(diags, DiagnosticSeverity::Error,
+                        ErrorCode::TopologicalViolation, "DES-499",
+                        "DES 499: Tapes must not be connected directly to control valves.",
+                        tid, nIt->second.pos);
+                hardValidationError = true;
+            }
+        }
+
         // Validate nozzles used by connected outlets.
         for (EntityId oid : allConnectedOutlets) {
             const auto& outEnt = std::get<OutletEntity>(*project.findEntity(oid));
             if (!outEnt.linkedNozzleId.empty()) {
                 const auto nIt = lk.nozzles.find(outEnt.linkedNozzleId);
-                if (nIt != lk.nozzles.end() &&
+                // maxPressureM <= 0 means "no upper limit" (unspecified).
+                if (nIt != lk.nozzles.end() && nIt->second->maxPressureM > 0.0 &&
                     nIt->second->minPressureM > nIt->second->maxPressureM) {
                     addDiag(diags, DiagnosticSeverity::Error,
                             ErrorCode::ValidationFailed, "REQ-VAL-NOZZLE",
@@ -1610,17 +1663,11 @@ public:
         // Shared terrain engine instance (reuses cached TIN across node & tape sampling).
         const auto terrain = createTerrainEngine();
 
-        // Elevation interpolation (DEC-08).
-        if (options.interpolateElevations && !report.isFlatProject) {
+        // Elevation interpolation (DEC-08). Every node (junctions included) is
+        // sampled from the current terrain so a junction elevation cached by an
+        // earlier run on different terrain is never mixed with fresh samples.
+        if (useTerrainElevations) {
             for (auto& [nid, info] : nodeInfos) {
-                if (info.type == EntityType::HydraulicJunction) {
-                    const auto& j =
-                        std::get<HydraulicJunctionEntity>(*project.findEntity(nid));
-                    if (j.elevationM.has_value()) {
-                        info.elevationM = *j.elevationM;
-                        continue;
-                    }
-                }
                 const ElevationSampleResult sample =
                     terrain->sampleElevation(project, info.pos);
                 if (sample.outsideSupportedDomain) {
@@ -1632,6 +1679,13 @@ public:
                                 : sample.warningMessage,
                             nid, info.pos);
                     info.elevationM = 0.0;
+                    if (options.applyResultsToProject &&
+                        info.type == EntityType::HydraulicJunction) {
+                        auto* entMut = project.findEntityMutable(nid);
+                        if (entMut != nullptr) {
+                            std::get<HydraulicJunctionEntity>(*entMut).elevationM.reset();
+                        }
+                    }
                 } else if (sample.elevationM.has_value()) {
                     info.elevationM = *sample.elevationM;
                     if (options.applyResultsToProject &&
@@ -1660,7 +1714,7 @@ public:
                                         bool emitWarnings) -> std::vector<Point3D> {
             std::vector<Point3D> verts3d;
             verts3d.reserve(tapeEnt.vertices.size());
-            if (report.isFlatProject) {
+            if (!useTerrainElevations) {
                 for (const auto& vp : tapeEnt.vertices) {
                     verts3d.push_back(Point3D{vp.x, vp.y, baseZ});
                 }
@@ -1791,11 +1845,7 @@ public:
                     continue;
                 }
                 if (tapeEnt->startNodeId == cv.base.uid) {
-                    addDiag(diags, DiagnosticSeverity::Error,
-                            ErrorCode::TopologicalViolation, "DES-499",
-                            "DES 499: Tapes must not be connected directly to control valves.",
-                            tid, cv.position);
-                    continue;
+                    continue;  // DES 499: rejected during validation above.
                 }
                 if (std::find(zt.nodes.begin(), zt.nodes.end(), tapeEnt->startNodeId) == zt.nodes.end()) {
                     continue;
@@ -1831,16 +1881,17 @@ public:
                 }
                 // METHODS_AND_ALGORITHMS.md §4.3:
                 // - Unregulated tapes target the allowable inlet pressure midpoint when set.
-                // - Regulated tapes require submainMinPressureM (or targetInletP) at start node.
+                // - Regulated tapes require the inlet setting plus the minimum regulator
+                //   differential (TapeEntity::submainMinPressureM) at the start node; the
+                //   same requirement is checked in Step 3.
                 const double unregMidP =
                     (tCat->minPressureM > 0.0 && tCat->maxPressureM > tCat->minPressureM)
                         ? 0.5 * (tCat->minPressureM + tCat->maxPressureM)
                         : targetInletP;
-                const double reqSubmainP = tapeEnt->regulated
-                                               ? ((tapeEnt->submainMinPressureM > 0.0)
-                                                      ? tapeEnt->submainMinPressureM
-                                                      : targetInletP)
-                                               : unregMidP;
+                const double reqSubmainP =
+                    tapeEnt->regulated
+                        ? targetInletP + std::max(0.0, tapeEnt->submainMinPressureM)
+                        : unregMidP;
                 zs.outletNominalPressM[tid] = reqSubmainP;
                 zs.outletNominalFlowLh[tid] = nomSol.result.totalFlowLs * 3600.0;
             }
@@ -1849,7 +1900,8 @@ public:
 
             // Build working subgraph (with non-permanent collinear stripping).
             zs.graph = buildWorkingSubgraph(
-                cv.base.uid, zt.nodes, zt.pipeIds, project, nodeInfos, lk);
+                cv.base.uid, zt.nodes, zt.pipeIds, project, nodeInfos, lk,
+                tapeInletNodes);
 
             const char usageChar =
                 (cv.downstreamPipeType == ZonePipeType::L) ? 'L' : 'Z';
@@ -1875,6 +1927,16 @@ public:
                     e.assignedDiameterMm = smallestInit->actualDiameterMm;
                     e.assignedRoughnessC = smallestInit->roughnessC;
                     e.assignedAllowablePressureM = smallestInit->allowablePressureM;
+                } else if (e.computerSized) {
+                    e.noCandidate = true;
+                    for (const auto& seg : e.segments) {
+                        addDiag(diags, DiagnosticSeverity::Error,
+                                ErrorCode::ValidationFailed, "REQ-PIPE-NO-CANDIDATE",
+                                std::string("No usable catalog pipe with usage '") +
+                                    usageChar + "' is available to size zone pipe "
+                                    "(zone '" + cv.zoneName + "'); pipe left unsized.",
+                                seg.pipeId);
+                    }
                 }
             }
 
@@ -2064,7 +2126,8 @@ public:
 
         // Step 2: Sequential single-valve mainline sizing & analysis.
         WorkingSubgraph mainGraph = buildWorkingSubgraph(
-            wsId, mainNodeVec, mainlinePipeIds, project, nodeInfos, lk);
+            wsId, mainNodeVec, mainlinePipeIds, project, nodeInfos, lk,
+            tapeInletNodes);
         const std::vector<PipeCatalogItem>& mainPool = poolForUsage(lk, 'M');
         std::vector<std::pair<std::size_t, std::size_t>> mEdges;
         for (const auto& e : mainGraph.edges) {
@@ -2084,6 +2147,15 @@ public:
                 e.assignedDiameterMm = mainSmallestInit->actualDiameterMm;
                 e.assignedRoughnessC = mainSmallestInit->roughnessC;
                 e.assignedAllowablePressureM = mainSmallestInit->allowablePressureM;
+            } else if (e.computerSized) {
+                e.noCandidate = true;
+                for (const auto& seg : e.segments) {
+                    addDiag(diags, DiagnosticSeverity::Error,
+                            ErrorCode::ValidationFailed, "REQ-PIPE-NO-CANDIDATE",
+                            "No usable catalog pipe with usage 'M' is available to "
+                            "size mainline pipe; pipe left unsized.",
+                            seg.pipeId);
+                }
             }
         }
 
@@ -2254,26 +2326,29 @@ public:
             }
         }
 
-        // Helper to record original pipe segment results from a solved WorkingEdge.
-        auto recordWorkingEdgeSegments =
+        // Pressures (m) at the start/end of every original segment of a working
+        // edge (in edge A->B order) for a given edge flow and node pressure map.
+        struct SegmentPressures {
+            double startM = 0.0;
+            double endM = 0.0;
+            double headlossM = 0.0;
+        };
+        auto computeSegmentPressures =
             [&](const WorkingEdge& e,
-                PipeNetworkRole role,
+                double flowM3s,
                 const std::unordered_map<EntityId, double>& nodePress) {
-                const double velMs = e.zeroFlowSentinel
-                                         ? 0.0
-                                         : computePipeVelocityMs(
-                                               e.flowM3s, e.assignedDiameterMm);
+                std::vector<SegmentPressures> out;
+                out.reserve(e.segments.size());
                 const double R = e.zeroFlowSentinel
                                      ? 0.0
                                      : computeHazenWilliamsResistance(
                                            e.totalLength3dM,
                                            e.assignedDiameterMm,
                                            e.assignedRoughnessC);
-                const double totalHf = signedHazenWilliamsLoss(e.flowM3s, R);
+                const double totalHf = signedHazenWilliamsLoss(flowM3s, R);
                 const double pA = nodePress.count(e.nodeA) ? nodePress.at(e.nodeA) : 0.0;
                 const double zA = nodeInfos.at(e.nodeA).elevationM;
                 const double hglA = pA + zA;
-
                 double cumLen = 0.0;
                 for (const auto& seg : e.segments) {
                     const double fracStart =
@@ -2285,11 +2360,38 @@ public:
                     cumLen += seg.length3dM;
                     const double fracEnd =
                         e.totalLength3dM > 0.0 ? cumLen / e.totalLength3dM : 1.0;
-
                     const double zS = nodeInfos.at(seg.nodeStart).elevationM;
                     const double zE = nodeInfos.at(seg.nodeEnd).elevationM;
-                    const double pS = (hglA - totalHf * fracStart) - zS;
-                    const double pE = (hglA - totalHf * fracEnd) - zE;
+                    out.push_back(SegmentPressures{(hglA - totalHf * fracStart) - zS,
+                                                   (hglA - totalHf * fracEnd) - zE,
+                                                   segHf});
+                }
+                return out;
+            };
+
+        // Helper to record original pipe segment results from a solved WorkingEdge.
+        // When pressureEnvelope is given (mainline: min/max pressure per segment
+        // over every sequential zone duty), the negative / allowable pressure
+        // checks use that envelope instead of the reported duty only.
+        auto recordWorkingEdgeSegments =
+            [&](const WorkingEdge& e,
+                PipeNetworkRole role,
+                const std::unordered_map<EntityId, double>& nodePress,
+                const std::vector<std::pair<double, double>>* pressureEnvelope = nullptr) {
+                const double velMs = e.zeroFlowSentinel
+                                         ? 0.0
+                                         : computePipeVelocityMs(
+                                               e.flowM3s, e.assignedDiameterMm);
+                const std::vector<SegmentPressures> segPress =
+                    computeSegmentPressures(e, e.flowM3s, nodePress);
+
+                for (std::size_t si = 0; si < e.segments.size(); ++si) {
+                    const SegmentRef& seg = e.segments[si];
+                    const double pS = segPress[si].startM;
+                    const double pE = segPress[si].endM;
+                    const double segHf = segPress[si].headlossM;
+                    const double zS = nodeInfos.at(seg.nodeStart).elevationM;
+                    const double zE = nodeInfos.at(seg.nodeEnd).elevationM;
 
                     PipeDesignResult pr;
                     pr.pipeId = seg.pipeId;
@@ -2297,8 +2399,12 @@ public:
                     pr.computerSized = e.computerSized;
                     pr.zeroFlowSentinel = e.zeroFlowSentinel;
                     pr.exceedsMaxVelocity = e.exceedsMaxVelocity;
-                    if (e.computerSized && e.zeroFlowSentinel) {
-                        pr.assignedCatalogPipeId.clear();
+                    if (e.computerSized) {
+                        // Zero-flow (NO PIPE SELECTED) and unsizable pipes carry no
+                        // catalog size; never fall back to the entity's stale one.
+                        if (!e.zeroFlowSentinel && !e.noCandidate) {
+                            pr.assignedCatalogPipeId = e.assignedCatalogPipeId;
+                        }
                     } else {
                         pr.assignedCatalogPipeId =
                             e.assignedCatalogPipeId.empty()
@@ -2320,12 +2426,16 @@ public:
                     pr.hydraulic.length2dM = seg.length2dM;
                     pr.hydraulic.length3dM = seg.length3dM;
 
-                    pr.hasNegativePressure =
-                        (startP < -kPressureCheckTol || endP < -kPressureCheckTol);
+                    double minPipeP = std::min(startP, endP);
+                    double maxPipeP = std::max(startP, endP);
+                    if (pressureEnvelope != nullptr && si < pressureEnvelope->size()) {
+                        minPipeP = std::min(minPipeP, (*pressureEnvelope)[si].first);
+                        maxPipeP = std::max(maxPipeP, (*pressureEnvelope)[si].second);
+                    }
+                    pr.hasNegativePressure = minPipeP < -kPressureCheckTol;
                     pr.exceedsAllowablePressure =
                         (e.assignedAllowablePressureM > 0.0 &&
-                         (startP > e.assignedAllowablePressureM + kPressureCheckTol ||
-                          endP > e.assignedAllowablePressureM + kPressureCheckTol));
+                         maxPipeP > e.assignedAllowablePressureM + kPressureCheckTol);
 
                     if (e.zeroFlowSentinel) {
                         globalZeroFlowSet.insert(seg.pipeId);
@@ -2336,8 +2446,7 @@ public:
                                 "Negative pressure detected on pipe.", seg.pipeId);
                         // METHODS_AND_ALGORITHMS.md §3.4 #3: warn when suction lift
                         // drops below -6.0 m (atmospheric cavitation limit).
-                        const double minPipeP = std::min(startP, endP);
-                        if (minPipeP < -6.0) {
+                        if (minPipeP < -6.0 - kPressureCheckTol) {
                             addDiag(diags, DiagnosticSeverity::Warning,
                                     ErrorCode::LimitExceeded, "REQ-HYD-CAVITATION",
                                     "Pipe suction pressure drops below -6.0 m "
@@ -2355,15 +2464,31 @@ public:
                 }
             };
 
-        // Record mainline pipe results using peak sequential flow.
+        // Record mainline pipe results using peak sequential flow; pressure checks
+        // cover every sequential zone duty (a low-flow duty leaves idle mainline
+        // branches at higher pressure, a high-flow duty elsewhere at lower).
         for (std::size_t eIdx = 0; eIdx < numMainEdges; ++eIdx) {
             WorkingEdge& e = mainGraph.edges[eIdx];
+            std::vector<std::pair<double, double>> envelope(
+                e.segments.size(),
+                {std::numeric_limits<double>::infinity(),
+                 -std::numeric_limits<double>::infinity()});
+            for (std::size_t zi = 0; zi < zoneStates.size(); ++zi) {
+                const std::vector<SegmentPressures> duty = computeSegmentPressures(
+                    e, zoneMainEdgeFlows[zi][eIdx], zoneMainNodePress[zi]);
+                for (std::size_t si = 0; si < duty.size(); ++si) {
+                    envelope[si].first = std::min(
+                        {envelope[si].first, duty[si].startM, duty[si].endM});
+                    envelope[si].second = std::max(
+                        {envelope[si].second, duty[si].startM, duty[si].endM});
+                }
+            }
             e.flowM3s = maxMainEdgeSignedFlow[eIdx];
             const std::size_t peakZi = maxMainEdgeZoneIdx[eIdx];
             static const std::unordered_map<EntityId, double> kEmptyPress;
             const auto& pressMap =
                 peakZi < zoneMainNodePress.size() ? zoneMainNodePress[peakZi] : kEmptyPress;
-            recordWorkingEdgeSegments(e, PipeNetworkRole::Mainline, pressMap);
+            recordWorkingEdgeSegments(e, PipeNetworkRole::Mainline, pressMap, &envelope);
         }
 
         // Step 3: Open-valve forward propagation per zone.
@@ -2540,11 +2665,11 @@ public:
                                                 : tCat->defaultInletPressureM;
                 double effectiveInletP = submainP;
                 if (tapeEnt->regulated) {
+                    // The inlet regulator can only reduce pressure: the tape sees its
+                    // setting, or the submain pressure when that is lower.
+                    effectiveInletP = std::min(submainP, targetInletP);
                     const double reqSub = targetInletP + std::max(0.0, tapeEnt->submainMinPressureM);
-                    if (submainP >= reqSub - 1e-6) {
-                        effectiveInletP = targetInletP;
-                    } else {
-                        effectiveInletP = submainP;
+                    if (submainP < reqSub - 1e-6) {
                         addDiag(diags, DiagnosticSeverity::Warning,
                                 ErrorCode::ValidationFailed, "REQ-CALC-010",
                                 "Submain pressure is below regulated tape minimum requirement (" +
@@ -2643,8 +2768,9 @@ public:
                     continue;
                 }
                 pipeMut->networkRole = pr.role;
-                if (pr.computerSized && !pr.zeroFlowSentinel &&
-                    !pr.assignedCatalogPipeId.empty()) {
+                if (pr.computerSized) {
+                    // Empty for zero-flow (NO PIPE SELECTED) or unsizable pipes:
+                    // the entity must not keep a size from an earlier run.
                     pipeMut->catalogPipeId = pr.assignedCatalogPipeId;
                 }
                 pipeMut->hydraulicResult = pr.hydraulic;

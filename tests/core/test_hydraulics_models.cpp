@@ -436,3 +436,40 @@ TEST_CASE("Hydraulics models: power-law nozzle envelope intersects manufacturer 
     const auto wDisjoint = computeOutletAllowableWindow(out, oc, &nc);
     CHECK(!wDisjoint.valid);
 }
+
+TEST_CASE("Hydraulics models: PC nozzle with unspecified (0/0) limits is not a [0,0] window") {
+    OutletEntity out;
+    out.targetPressureM = 20.0;
+    OutletCatalogItem oc;
+    oc.arcType = OutletArcType::Fixed;
+    NozzleCatalogItem nc;
+    nc.flowIndex = 0.0;
+    nc.minPressureM = 0.0;  // unspecified
+    nc.maxPressureM = 0.0;  // unspecified
+
+    const auto w = computeOutletAllowableWindow(out, oc, &nc);
+    CHECK(w.valid);
+    CHECK(w.isPressureCompensating);
+    // No manufacturer limits => no lower floor beyond 0 m and no upper ceiling.
+    CHECK_NEAR(w.minAllowablePressureM, 0.0, 1e-12);
+    CHECK(w.maxAllowablePressureM > 1e12);
+    // A 20 m operating pressure is inside the window (deviation < 1).
+    CHECK(computeOutletNormalizedDeviation(20.0, w) < 1.0);
+    CHECK(computeOutletNormalizedDeviation(35.0, w) < 1.0);
+
+    // Only a lower limit specified: upper side unbounded, lower side enforced.
+    nc.minPressureM = 10.0;
+    const auto wMinOnly = computeOutletAllowableWindow(out, oc, &nc);
+    CHECK(wMinOnly.valid);
+    CHECK_NEAR(wMinOnly.minAllowablePressureM, 10.0, 1e-12);
+    CHECK(wMinOnly.maxAllowablePressureM > 1e12);
+    CHECK(computeOutletNormalizedDeviation(5.0, wMinOnly) > 1.0);
+
+    // Only an upper limit specified.
+    nc.minPressureM = 0.0;
+    nc.maxPressureM = 30.0;
+    const auto wMaxOnly = computeOutletAllowableWindow(out, oc, &nc);
+    CHECK(wMaxOnly.valid);
+    CHECK_NEAR(wMaxOnly.minAllowablePressureM, 0.0, 1e-12);
+    CHECK_NEAR(wMaxOnly.maxAllowablePressureM, 30.0, 1e-12);
+}

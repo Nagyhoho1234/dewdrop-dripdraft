@@ -221,10 +221,16 @@ OutletAllowableWindow computeOutletAllowableWindow(
 
     if (std::abs(nozzleCat->flowIndex) == 0.0) {
         window.isPressureCompensating = true;
-        window.minAllowablePressureM = nozzleCat->minPressureM;
-        window.maxAllowablePressureM = nozzleCat->maxPressureM;
+        // Catalog limits <= 0 mean "unspecified" (same convention as the n > 0
+        // branch): no lower floor beyond 0 m and no upper ceiling, instead of a
+        // degenerate [0, 0] window that flags every operating outlet.
+        window.minAllowablePressureM =
+            nozzleCat->minPressureM > 0.0 ? nozzleCat->minPressureM : 0.0;
+        window.maxAllowablePressureM = nozzleCat->maxPressureM > 0.0
+                                           ? nozzleCat->maxPressureM
+                                           : std::numeric_limits<double>::infinity();
         window.valid = std::isfinite(window.minAllowablePressureM) &&
-                       std::isfinite(window.maxAllowablePressureM) &&
+                       !std::isnan(window.maxAllowablePressureM) &&
                        window.minAllowablePressureM <= window.maxAllowablePressureM;
         return window;
     }
@@ -723,8 +729,10 @@ TapeLateralSolution solveTapeLateralIteration(
     r.maxEmitterPressureM = std::isfinite(best.maxP) ? best.maxP : 0.0;
     r.minEmitterFlowLh = std::isfinite(best.minQ_lh) ? best.minQ_lh : 0.0;
     r.maxEmitterFlowLh = std::isfinite(best.maxQ_lh) ? best.maxQ_lh : 0.0;
+    // Stations below atmospheric (e.g. a crest above the inlet head) do not
+    // discharge; floor the minimum at 0 m so the variation never exceeds 100 %.
     r.pressureVariationPct = computeOutletVariationPct(
-        r.minEmitterPressureM, r.maxEmitterPressureM);
+        std::max(0.0, r.minEmitterPressureM), r.maxEmitterPressureM);
 
     const double lowTol = tapeCat.defaultInletPressureM *
                           std::max(0.0, 1.0 - tapeCat.zonePressureTolBelowPct / 100.0);

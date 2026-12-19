@@ -93,7 +93,8 @@ struct PrvEvaluation {
 
 // Per-outlet allowable operating pressure envelope (DEC-05).
 // - DemandPoint: nominal * (1 - tolBelow/100) .. nominal * (1 + tolAbove/100)
-// - Pressure-compensating nozzle (n == 0): catalog [minPressureM, maxPressureM]
+// - Pressure-compensating nozzle (n == 0): catalog [minPressureM, maxPressureM];
+//   a limit <= 0 is unspecified (min -> 0, max -> +infinity, i.e. no ceiling)
 // - Power-law nozzle (n > 0): nominal * (1 - flowTolBelow/100)^(1/n) ..
 //                             nominal * (1 + flowTolAbove/100)^(1/n)
 struct OutletAllowableWindow {

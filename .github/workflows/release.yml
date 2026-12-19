@@ -1,0 +1,208 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          modules: 'qtsvg'
+          cache: true
+
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:/vcpkg_installed
+          key: vcpkg-win64-${{ hashFiles('vcpkg.json') }}
+
+      - name: Install vcpkg dependencies (manifest mode)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe")) {
+            throw "vcpkg not found at $env:VCPKG_INSTALLATION_ROOT"
+          }
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install `
+            --triplet x64-windows `
+            --x-install-root="C:/vcpkg_installed" `
+            --x-manifest-root="${{ github.workspace }}"
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR;C:/vcpkg_installed/x64-windows" `
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build (Release)
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Run tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package binary & source archives
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          cpack --config build/CPackConfig.cmake -C Release -G ZIP -B build/packages
+          cpack --config build/CPackSourceConfig.cmake -G ZIP -B build/packages
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(IrrigationApp VERSION ([0-9.]+)').Matches.Groups[1].Value
+          Copy-Item "build/packages/IrrigationApp-$ver-win64.zip" "dist/Dewdrop-DripDraft-$ver-windows-x64.zip"
+          Copy-Item "build/packages/IrrigationApp-$ver-Source.zip" "dist/Dewdrop-DripDraft-$ver-source.zip"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+
+  build-linux:
+    name: Linux (x64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config autoconf automake libtool \
+            curl xz-utils \
+            libgl1-mesa-dev libxkbcommon-dev libfontconfig1-dev libdbus-1-dev \
+            libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
+            nlohmann-json3-dev libsqlite3-dev \
+            qt6-base-dev qt6-svg-dev libqt6svgwidgets6
+
+      - name: Build & install GNU LibreDWG 0.13.3
+        run: |
+          curl -fsSL -o /tmp/libredwg.tar.xz https://ftp.gnu.org/gnu/libredwg/libredwg-0.13.3.tar.xz
+          tar -xf /tmp/libredwg.tar.xz -C /tmp
+          cd /tmp/libredwg-0.13.3
+          ./configure --prefix=/usr/local --disable-bindings --disable-docs
+          make -j"$(nproc)"
+          sudo make install
+          sudo ldconfig
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package tarball
+        run: |
+          mkdir -p dist
+          cpack --config build/CPackConfig.cmake -G TGZ -B build/packages
+          ver=$(sed -nE 's/.*project\(IrrigationApp VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          cp "build/packages/IrrigationApp-${ver}-Linux.tar.gz" "dist/Dewdrop-DripDraft-${ver}-linux-x64.tar.gz"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+
+  build-macos:
+    name: macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Homebrew dependencies
+        run: |
+          brew update
+          brew install cmake ninja pkg-config qt nlohmann-json sqlite libredwg
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package macOS DMG & tarball
+        run: |
+          mkdir -p dist
+          ver=$(sed -nE 's/.*project\(IrrigationApp VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          app_bundle=$(find build -maxdepth 4 -name "*.app" -type d | head -n 1)
+          if [ -n "$app_bundle" ]; then
+            macdeployqt "$app_bundle" || true
+            mkdir -p dmg_stage
+            cp -R "$app_bundle" dmg_stage/
+            cp LICENSE THIRD_PARTY_NOTICES docs/SOURCE_DISTRIBUTION.md vcpkg.json dmg_stage/
+            cp resources/icons/LICENSE.md dmg_stage/ICONS_LICENSE.md
+            ln -s /Applications dmg_stage/Applications
+            hdiutil create -volname "Dewdrop DripDraft" -srcfolder dmg_stage -ov -format UDZO "dist/Dewdrop-DripDraft-${ver}-macos.dmg"
+          else
+            cpack --config build/CPackConfig.cmake -G TGZ -B build/packages
+            cp build/packages/IrrigationApp-*.tar.gz "dist/Dewdrop-DripDraft-${ver}-macos.tar.gz"
+          fi
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Dewdrop DripDraft ${{ github.ref_name }}"
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: release-assets/*

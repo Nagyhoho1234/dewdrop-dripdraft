@@ -44,9 +44,32 @@
 #include "irrigation/ui/theme_contract.hpp"
 #include "layer_manager_dialog.hpp"
 #include "main_window.hpp"
+#include "number_locale.hpp"
 #include "plan_viewport_widget.hpp"
 #include "plot_dialogs.hpp"
 #include "raster_codec.hpp"
+
+namespace {
+// Switches UI number display/input to Hungarian (decimal ',', list ';') and restores
+// the previous default QLocale and core display format on scope exit.
+class HungarianNumberGuard {
+public:
+    HungarianNumberGuard()
+        : previousLocale_(QLocale()), previousFormat_(irrigation::core::displayNumberFormat()) {
+        irrigation::ui::setNumberLocaleForTesting(QLocale(QLocale::Hungarian));
+    }
+    ~HungarianNumberGuard() {
+        QLocale::setDefault(previousLocale_);
+        irrigation::core::setDisplayNumberFormat(previousFormat_);
+    }
+    HungarianNumberGuard(const HungarianNumberGuard&) = delete;
+    HungarianNumberGuard& operator=(const HungarianNumberGuard&) = delete;
+
+private:
+    QLocale previousLocale_;
+    irrigation::core::DisplayNumberFormat previousFormat_;
+};
+}  // namespace
 
 class TestUiInteractive : public QObject {
     Q_OBJECT
@@ -178,6 +201,60 @@ private slots:
         // Undo restores rectangle cleanly
         window.undoAction()->trigger();
         QCOMPARE(window.projectService().currentProject().entities.size(), std::size_t{1});
+    }
+
+    void hungarianLocaleMoveCopyPromptsAndStatusText() {
+        HungarianNumberGuard guard;
+        irrigation::ui::MainWindow window;
+        auto* vp = window.planViewport();
+        QVERIFY(vp != nullptr);
+        const auto rectId = vp->commitRectangle2Point({0.0, 0.0}, {4.0, 3.0});
+        QVERIFY(rectId != irrigation::core::kInvalidEntityId);
+        vp->selectEntities({rectId});
+
+        // Move prompt: default text uses ',' decimals and ';' pair separator; typed "2,5;1" applies.
+        QString moveDefault;
+        QString moveLabel;
+        auto* actMove = window.findChild<QAction*>(QStringLiteral("actionModifyMove"));
+        QVERIFY(actMove != nullptr);
+        QTimer::singleShot(40, &window, [&]() {
+            if (auto* dlg = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                moveDefault = dlg->textValue();
+                moveLabel = dlg->labelText();
+                dlg->setTextValue(QStringLiteral("2,5;1"));
+                dlg->accept();
+            }
+        });
+        actMove->trigger();
+        QCOMPARE(moveDefault, QStringLiteral("1,0;0,0"));
+        QVERIFY(moveLabel.contains(QStringLiteral("X;Y")));
+        const auto* moved = std::get_if<irrigation::core::GeometricPrimitiveEntity>(
+            window.projectService().currentProject().findEntity(rectId));
+        QVERIFY(moved != nullptr);
+        QVERIFY(std::abs(moved->points[0].x - 2.5) < 1e-6);
+        QVERIFY(std::abs(moved->points[0].y - 1.0) < 1e-6);
+
+        // Multiple Copy prompt default.
+        QString copyDefault;
+        auto* actCopy = window.findChild<QAction*>(QStringLiteral("actionModifyCopyMultiple"));
+        QVERIFY(actCopy != nullptr);
+        vp->selectEntities({rectId});
+        QTimer::singleShot(40, &window, [&]() {
+            if (auto* dlg = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                copyDefault = dlg->textValue();
+                dlg->reject();
+            }
+        });
+        actCopy->trigger();
+        QCOMPARE(copyDefault, QStringLiteral("2,0;0,0"));
+
+        // Status bar cursor readout uses the decimal comma.
+        emit vp->cursorWorldChanged(1.5, 2.25, 3.5, 45.0);
+        auto* coords = window.findChild<QLabel*>(QStringLiteral("statusCoordsLabel"));
+        QVERIFY(coords != nullptr);
+        QVERIFY2(coords->text().contains(QLatin1Char(',')), qPrintable(coords->text()));
+        QVERIFY2(!coords->text().contains(QLatin1Char('.')), qPrintable(coords->text()));
+        QVERIFY2(coords->text().contains(QStringLiteral("1,5")), qPrintable(coords->text()));
     }
 
     void rasterImportTiffPcxWmfAndExportAllSixFormats() {

@@ -3,6 +3,7 @@
 
 #include "main_window.hpp"
 #include "path_utils.hpp"
+#include "number_locale.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -2198,8 +2199,8 @@ void MainWindow::createMenus() {
         }
         bool ok = false;
         const QString text = QInputDialog::getText(
-            this, tr("Move Entities"), tr("Delta X,Y (%1):").arg(lengthUnitSymbolText()), QLineEdit::Normal,
-            QStringLiteral("1.0,0.0"), &ok);
+            this, tr("Move Entities"), tr("Delta X%2Y (%1):").arg(lengthUnitSymbolText(), QString(listSeparator())), QLineEdit::Normal,
+            formatNumber(1.0, 1) + listSeparator() + formatNumber(0.0, 1), &ok);
         if (!ok) {
             return;
         }
@@ -2230,8 +2231,8 @@ void MainWindow::createMenus() {
             return;
         }
         const QString text = QInputDialog::getText(
-            this, tr("Move Vertex"), tr("New X,Y (m):"), QLineEdit::Normal,
-            QStringLiteral("0.0,0.0"), &ok);
+            this, tr("Move Vertex"), tr("New X%1Y (m):").arg(QString(listSeparator())), QLineEdit::Normal,
+            formatNumber(0.0, 1) + listSeparator() + formatNumber(0.0, 1), &ok);
         if (!ok) {
             return;
         }
@@ -3287,7 +3288,7 @@ void MainWindow::createStatusBar() {
     // Compartment 1: Direct Entry / Live Flow Check alongside status message
     directEntryEdit_ = new QLineEdit(this);
     directEntryEdit_->setObjectName(QStringLiteral("directEntryEdit"));
-    directEntryEdit_->setPlaceholderText(tr("Entry (d, d,<a, X,Y)"));
+    directEntryEdit_->setPlaceholderText(tr("Entry (d, d%1<a, X%1Y)").arg(QString(listSeparator())));
     directEntryEdit_->setFixedWidth(160);
     connect(directEntryEdit_, &QLineEdit::returnPressed,
             this, &MainWindow::onDirectEntryReturnPressed);
@@ -3299,7 +3300,7 @@ void MainWindow::createStatusBar() {
     flowStatusLabel_->setProperty("exceeded", false);
 
     // Compartment 2: Live Cursor Coordinates
-    coordsStatusLabel_ = new QLabel(QStringLiteral("x,y = 0.00m , 0.00m"), this);
+    coordsStatusLabel_ = new QLabel(QStringLiteral("x,y = 0.00m %1 0.00m").arg(QString(listSeparator())).replace(QLatin1Char('.'), decimalSeparator()), this);
     coordsStatusLabel_->setObjectName(QStringLiteral("statusCoordsLabel"));
     coordsStatusLabel_->setContentsMargins(6, 0, 6, 0);
     coordsStatusLabel_->setProperty("role", QStringLiteral("mono"));
@@ -3628,7 +3629,7 @@ void MainWindow::refreshLiveFlowLabel(const irrigation::core::LiveFlowSummary& s
         irrigation::core::FlowUnit::LitersPerSecond,
         units.flow);
     flowStatusLabel_->setText(
-        QStringLiteral("f=%1 m=%2").arg(flowVal, 0, 'f', 2).arg(maxVal, 0, 'f', 2));
+        QStringLiteral("f=%1 m=%2").arg(formatNumber(flowVal, 2), formatNumber(maxVal, 2)));
     flowStatusLabel_->setToolTip(
         tr("Zone flow / Supply max (%1) \u00B7 %2 connected outlet(s)")
             .arg(QString::fromStdString(irrigation::core::flowUnitSymbol(units.flow)))
@@ -4468,7 +4469,7 @@ std::optional<irrigation::core::PlotLayoutInstance> MainWindow::placePlotLayout(
     statusBar()->showMessage(
         tr("Placed plot layout \"%1\" (scale 1:%2).")
             .arg(QString::fromStdString(outInstance->templateName))
-            .arg(outInstance->printScaleDenominator, 0, 'f', 1),
+            .arg(formatNumber(outInstance->printScaleDenominator, 1)),
         kDefaultStatusMessageMs);
     return outInstance;
 }
@@ -4698,7 +4699,7 @@ std::optional<irrigation::core::ImageScaleResult> MainWindow::scaleRasterImageBy
     clearError();
     refreshSessionUi();
     statusBar()->showMessage(
-        tr("Scaled raster image (%1x)").arg(res.value->scaleFactor, 0, 'f', 4),
+        tr("Scaled raster image (%1x)").arg(formatNumber(res.value->scaleFactor, 4)),
         kDefaultStatusMessageMs);
     return *res.value;
 }
@@ -6065,7 +6066,7 @@ void MainWindow::onHydraulicToolTriggered() {
 
     planViewport_->setActiveTool(tool);
     statusBar()->showMessage(
-        tr("Placement tool active. Click on canvas or use direct entry (X,Y / d / d,<a)."),
+        tr("Placement tool active. Click on canvas or use direct entry (X%1Y / d / d%1<a).").arg(QString(listSeparator())),
         kDefaultStatusMessageMs);
 }
 
@@ -7210,17 +7211,13 @@ void MainWindow::onCursorWorldChanged(double xM, double yM, double relDistM, dou
         relDistM, irrigation::core::LengthUnit::Meter, units.distance);
     if (coordsStatusLabel_) {
         coordsStatusLabel_->setText(
-            QStringLiteral("x,y = %1%3 , %2%3")
-                .arg(dx, 0, 'f', prec)
-                .arg(dy, 0, 'f', prec)
-                .arg(dSym));
+            QStringLiteral("x,y = %1%3 %4 %2%3")
+                .arg(formatNumber(dx, prec), formatNumber(dy, prec), dSym, QString(listSeparator())));
     }
     if (relDistAngleStatusLabel_) {
         relDistAngleStatusLabel_->setText(
             QStringLiteral("d = %1%3  a = %2\u00B0")
-                .arg(dd, 0, 'f', prec)
-                .arg(relAngleDeg, 0, 'f', 2)
-                .arg(dSym));
+                .arg(formatNumber(dd, prec), formatNumber(relAngleDeg, 2), dSym));
     }
 }
 
@@ -8090,8 +8087,8 @@ void MainWindow::onLinearCopyTriggered() {
     }
     bool ok = false;
     const QString text = QInputDialog::getText(
-        this, tr("Linear Copy"), tr("Step X,Y (%1):").arg(lengthUnitSymbolText()), QLineEdit::Normal,
-        QStringLiteral("2.0,0.0"), &ok);
+        this, tr("Linear Copy"), tr("Step X%2Y (%1):").arg(lengthUnitSymbolText(), QString(listSeparator())), QLineEdit::Normal,
+        formatNumber(2.0, 1) + listSeparator() + formatNumber(0.0, 1), &ok);
     if (!ok) {
         return;
     }
@@ -8152,8 +8149,8 @@ void MainWindow::onMultipleCopyTriggered() {
     }
     bool ok = false;
     const QString text = QInputDialog::getText(
-        this, tr("Multiple Copy"), tr("Delta X,Y (%1):").arg(lengthUnitSymbolText()), QLineEdit::Normal,
-        QStringLiteral("2.0,0.0"), &ok);
+        this, tr("Multiple Copy"), tr("Delta X%2Y (%1):").arg(lengthUnitSymbolText(), QString(listSeparator())), QLineEdit::Normal,
+        formatNumber(2.0, 1) + listSeparator() + formatNumber(0.0, 1), &ok);
     if (!ok) {
         return;
     }
@@ -8692,8 +8689,8 @@ QString MainWindow::computeInfoPanelModeText(int mode, bool includeLabel) const 
         const QString dSym = QString::fromStdString(
             irrigation::core::lengthUnitSymbol(units.distance));
         return includeLabel
-                   ? tr("Z Coord (%1%2)").arg(zDisp, 0, 'f', 2).arg(dSym)
-                   : QStringLiteral("Z: %1%2").arg(zDisp, 0, 'f', 2).arg(dSym);
+                   ? tr("Z Coord (%1%2)").arg(formatNumber(zDisp, 2)).arg(dSym)
+                   : QStringLiteral("Z: %1%2").arg(formatNumber(zDisp, 2)).arg(dSym);
     }
 
     if (sel.empty() || !planViewport_->networkLayoutEngine()) {
@@ -8734,8 +8731,8 @@ QString MainWindow::computeInfoPanelModeText(int mode, bool includeLabel) const 
             const double len = irrigation::core::convertLength(
                 summary.cumulativeLength2dM, irrigation::core::LengthUnit::Meter, units.distance);
             return includeLabel
-                       ? tr("Length (%1%2)").arg(len, 0, 'f', 2).arg(dSym)
-                       : QStringLiteral("L:%1%2").arg(len, 0, 'f', 2).arg(dSym);
+                       ? tr("Length (%1%2)").arg(formatNumber(len, 2)).arg(dSym)
+                       : QStringLiteral("L:%1%2").arg(formatNumber(len, 2)).arg(dSym);
         }
         case 4: {
             const double elev = summary.elevationM.has_value()
@@ -8743,13 +8740,13 @@ QString MainWindow::computeInfoPanelModeText(int mode, bool includeLabel) const 
                                           *summary.elevationM, irrigation::core::LengthUnit::Meter, units.distance)
                                     : 0.0;
             return includeLabel
-                       ? tr("Elevation : Depth (%1%2 : 0.00%2)").arg(elev, 0, 'f', 2).arg(dSym)
-                       : QStringLiteral("E:%1:0.00").arg(elev, 0, 'f', 2);
+                       ? tr("Elevation : Depth (%1%2 : 0.00%2)").arg(formatNumber(elev, 2)).arg(dSym)
+                       : QStringLiteral("E:%1:0.00").arg(formatNumber(elev, 2));
         }
         case 5: {
             return includeLabel
-                       ? tr("Area (%1 m\u00B2)").arg(summary.cumulativeAreaM2, 0, 'f', 2)
-                       : QStringLiteral("A:%1m\u00B2").arg(summary.cumulativeAreaM2, 0, 'f', 2);
+                       ? tr("Area (%1 m\u00B2)").arg(formatNumber(summary.cumulativeAreaM2, 2))
+                       : QStringLiteral("A:%1m\u00B2").arg(formatNumber(summary.cumulativeAreaM2, 2));
         }
         case 6: {
             const double flow = irrigation::core::convertFlow(
@@ -8757,8 +8754,8 @@ QString MainWindow::computeInfoPanelModeText(int mode, bool includeLabel) const 
                 irrigation::core::FlowUnit::LitersPerSecond,
                 units.flow);
             return includeLabel
-                       ? tr("Flow (%1 %2)").arg(flow, 0, 'f', 2).arg(fSym)
-                       : QStringLiteral("Q:%1%2").arg(flow, 0, 'f', 2).arg(fSym);
+                       ? tr("Flow (%1 %2)").arg(formatNumber(flow, 2)).arg(fSym)
+                       : QStringLiteral("Q:%1%2").arg(formatNumber(flow, 2)).arg(fSym);
         }
         default:
             return tr("None");
@@ -8880,7 +8877,7 @@ QString MainWindow::computeFilterTooltip() const {
                                  : tr("<All>");
     const QString ltStr = f.lineType.has_value() ? QString::number(*f.lineType) : tr("<All>");
     const QString lwStr = f.lineWidth.has_value()
-                              ? QString::number(*f.lineWidth, 'f', 2)
+                              ? formatNumber(*f.lineWidth, 2)
                               : tr("<All>");
     const QString typeStr = f.entityType.has_value()
                                 ? QString::number(static_cast<int>(*f.entityType))

@@ -3,6 +3,7 @@
 
 #include "plan_viewport_widget.hpp"
 #include "path_utils.hpp"
+#include "number_locale.hpp"
 #include "raster_codec.hpp"
 
 #include <algorithm>
@@ -724,8 +725,7 @@ QString PlanViewportWidget::formatDimensionLength(double meters) const {
     const double value = irrigation::core::convertLength(
         meters, irrigation::core::LengthUnit::Meter, unit);
     return QStringLiteral("%1 %2")
-        .arg(value, 0, 'f', 2)
-        .arg(QString::fromUtf8(irrigation::core::lengthUnitSymbol(unit)));
+        .arg(formatNumber(value, 2), QString::fromUtf8(irrigation::core::lengthUnitSymbol(unit)));
 }
 
 QString PlanViewportWidget::decorateDimensionLabel(const QString& measured) const {
@@ -3518,7 +3518,7 @@ void PlanViewportWidget::handleToolClick(const irrigation::core::Point2D& worldP
                     diff = 360.0 - diff;
                 }
                 const QString label =
-                    decorateDimensionLabel(QStringLiteral("%1\u00B0").arg(diff, 0, 'f', 1));
+                    decorateDimensionLabel(QStringLiteral("%1\u00B0").arg(formatNumber(diff, 1)));
                 auto ent = irrigation::core::makeDimensionEntity(
                     {draftPoints_[0], draftPoints_[1], draftPoints_[2]},
                     "angular", label.toStdString(), 0.0, dimensionLayer(layer));
@@ -4272,8 +4272,7 @@ void PlanViewportWidget::keyPressEvent(QKeyEvent* event) {
         basePoint_ = cursorWorld_;
         emitCursorReadout(cursorWorld_);
         emit statusMessage(tr("Relative base point reset to (%1, %2).")
-                               .arg(basePoint_.x, 0, 'f', 2)
-                               .arg(basePoint_.y, 0, 'f', 2));
+                               .arg(formatNumber(basePoint_.x, 2), formatNumber(basePoint_.y, 2)));
         update();
         event->accept();
         return;
@@ -4821,7 +4820,7 @@ void PlanViewportWidget::drawGeometricPrimitive(
             painter.drawLine(p1 - tick, p1 + tick);
             painter.drawLine(p2 - tick, p2 + tick);
             const QString label = prim.text.empty()
-                                      ? QString::number(distance2D(prim.points[0], prim.points[1]), 'f', 2)
+                                      ? formatNumber(distance2D(prim.points[0], prim.points[1]), 2)
                                       : QString::fromStdString(prim.text);
             painter.drawText(0.5 * (p1 + p2) + QPointF(target.scaledPen(4.0), -target.scaledPen(4.0)),
                              label);
@@ -5116,7 +5115,7 @@ void PlanViewportWidget::drawNonGeometricEntity(
                                 QPointF(target.scaledPen(4.0), -target.scaledPen(4.0));
         painter.setPen(highlight ? selColor : contourColor);
         painter.drawText(labelPt,
-                         QStringLiteral("%1 %2").arg(elevDisplay, 0, 'f', 2).arg(unitSym));
+                         QStringLiteral("%1 %2").arg(formatNumber(elevDisplay, 2)).arg(unitSym));
         return;
     }
 
@@ -5141,7 +5140,7 @@ void PlanViewportWidget::drawNonGeometricEntity(
         }
         painter.setPen(highlight ? selColor : spotColor);
         painter.drawText(p + QPointF(target.scaledPen(7.0), target.scaledPen(4.0)),
-                         QStringLiteral("%1 %2").arg(elevDisplay, 0, 'f', 2).arg(unitSym));
+                         QStringLiteral("%1 %2").arg(formatNumber(elevDisplay, 2)).arg(unitSym));
         return;
     }
 
@@ -5785,7 +5784,7 @@ void PlanViewportWidget::drawPressureLimitMarkers(
         if (text.isEmpty()) {
             text = QStringLiteral("%1 %2")
                        .arg(marker.isMaxPressure ? QStringLiteral("MAX") : QStringLiteral("MIN"))
-                       .arg(marker.pressureM, 0, 'f', 1);
+                       .arg(formatNumber(marker.pressureM, 1));
         }
 
         const double padX = target.scaledPen(5.0);

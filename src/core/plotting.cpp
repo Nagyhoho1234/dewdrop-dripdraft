@@ -10,6 +10,7 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <locale>
 #include <set>
 #include <sstream>
 #include <string>
@@ -20,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "irrigation/contracts/layers.hpp"
+#include "irrigation/contracts/number_format.hpp"
 #include "irrigation/contracts/units.hpp"
 
 namespace irrigation::core {
@@ -51,6 +53,7 @@ std::string formatNumberClean(double value, int decimals = 2) {
         return "0";
     }
     std::ostringstream oss;
+    oss.imbue(std::locale::classic());
     oss << std::fixed << std::setprecision(decimals) << value;
     std::string s = oss.str();
     const auto dot = s.find('.');
@@ -65,16 +68,17 @@ std::string formatNumberClean(double value, int decimals = 2) {
     if (s == "-0") {
         return "0";
     }
-    return s;
+    return localizeDecimalPoint(std::move(s));  // plot text is user-facing
 }
 
 std::string formatCurrency(double value) {
     if (!std::isfinite(value)) {
-        return "0.00";
+        return localizeDecimalPoint("0.00");
     }
     std::ostringstream oss;
+    oss.imbue(std::locale::classic());
     oss << std::fixed << std::setprecision(2) << value;
-    return oss.str();
+    return localizeDecimalPoint(oss.str());
 }
 
 // ---------- Enum string conversions ----------

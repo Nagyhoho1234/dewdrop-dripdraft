@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "irrigation/contracts/hydraulics_models.hpp"
+#include "irrigation/contracts/number_format.hpp"
 #include "irrigation/contracts/terrain_areas.hpp"
 #include "test_harness.hpp"
 
@@ -870,6 +871,53 @@ TEST_CASE("Hydraulic engine: AT-03a unconnected outlet pause and continue") {
     REQUIRE(cont.ok());
     CHECK(cont.value->executed);
     CHECK_NEAR(cont.value->zones[0].totalFlowLh, 500.0, 1e-6);
+}
+
+TEST_CASE("Hydraulic engine: diagnostic coordinates use the display decimal separator") {
+    struct FormatGuard {
+        DisplayNumberFormat saved = displayNumberFormat();
+        FormatGuard() { setDisplayNumberFormat(makeDisplayNumberFormat(',')); }
+        ~FormatGuard() { setDisplayNumberFormat(saved); }
+    } guard;
+
+    auto proj = makeBaseProject();
+    WaterSupplyEntity ws;
+    ws.position = {0.0, 0.0};
+    ws.headM = 30.0;
+    ws.staticHeadM = 30.0;
+    ws.maxFlowLs = 5.0;
+    const EntityId wsId = proj.addEntity(ws);
+    ControlValveEntity cv;
+    cv.position = {5.0, 0.0};
+    cv.catalogValveId = "VALVE_25";
+    cv.zoneName = "Z1";
+    const EntityId cvId = proj.addEntity(cv);
+    OutletEntity oConn;
+    oConn.position = {10.0, 0.0};
+    oConn.catalogOutletId = "OUT_DP";
+    oConn.targetPressureM = 15.0;
+    oConn.flowLh = 500.0;
+    const EntityId oConnId = proj.addEntity(oConn);
+    OutletEntity oUnconn;
+    oUnconn.position = {50.5, 60.25};
+    oUnconn.catalogOutletId = "OUT_DP";
+    oUnconn.targetPressureM = 15.0;
+    oUnconn.flowLh = 500.0;
+    proj.addEntity(oUnconn);
+    addPipe(proj, wsId, cvId);
+    addPipe(proj, cvId, oConnId);
+
+    const auto engine = createHydraulicDesignEngine();
+    DesignRunOptions opts;
+    opts.continueWithUnconnectedOutlets = true;
+    const auto res = engine->runDesign(proj, opts);
+    REQUIRE(res.ok());
+    bool found = false;
+    for (const auto& d : res.value->diagnostics) {
+        if (d.message.find("(50,5; 60,25)") != std::string::npos) found = true;
+        CHECK(d.message.find("50.5") == std::string::npos);
+    }
+    CHECK(found);
 }
 
 TEST_CASE("Hydraulic engine: AT-03b unconnected control valve blocks design") {

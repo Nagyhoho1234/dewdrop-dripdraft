@@ -13,6 +13,7 @@
 #include <numbers>
 #include <queue>
 #include <set>
+#include <locale>
 #include <sstream>
 #include <stack>
 #include <string>
@@ -23,10 +24,25 @@
 
 #include "irrigation/contracts/hydraulics_models.hpp"
 #include "irrigation/contracts/layers.hpp"
+#include "irrigation/contracts/number_format.hpp"
 
 namespace irrigation::core {
 
 namespace {
+
+// User-facing number text: classic-locale formatting, then the display decimal separator.
+std::string displayNumber(double v, int precision = 6) {
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss.precision(precision);
+    oss << v;
+    return localizeDecimalPoint(oss.str());
+}
+
+std::string displayPair(double x, double y, int precision = 6) {
+    return "(" + displayNumber(x, precision) + std::string(1, displayNumberFormat().listSeparator) +
+           " " + displayNumber(y, precision) + ")";
+}
 
 constexpr double kGeomEps = 1e-9;
 constexpr double kVertexMergeTol = 1e-6;
@@ -2239,8 +2255,9 @@ private:
             d.code = ErrorCode::ValidationFailed;
             d.ruleId = "TIN-VERTEX-NOT-INSERTED";
             std::ostringstream oss;
-            oss.precision(15);
-            oss << "Elevation point (" << wv.x << ", " << wv.y << ", z=" << wv.z
+            oss << "Elevation point (" << displayNumber(wv.x, 15)
+                << displayNumberFormat().listSeparator << " " << displayNumber(wv.y, 15)
+                << displayNumberFormat().listSeparator << " z=" << displayNumber(wv.z, 15)
                 << ") could not be inserted into the terrain triangulation.";
             d.message = oss.str();
             d.location = Point2D{wv.x, wv.y};
@@ -2254,9 +2271,9 @@ private:
             d.code = ErrorCode::ValidationFailed;
             d.ruleId = "TIN-CONSTRAINT-NOT-RECOVERED";
             std::ostringstream oss;
-            oss.precision(15);
-            oss << "Contour segment (" << va.x << ", " << va.y << ") - (" << vb.x << ", " << vb.y
-                << ") could not be enforced as a triangulation edge.";
+            oss << "Contour segment " << displayPair(va.x, va.y, 15) << " - "
+                << displayPair(vb.x, vb.y, 15)
+                << " could not be enforced as a triangulation edge.";
             d.message = oss.str();
             d.location = Point2D{0.5 * (va.x + vb.x), 0.5 * (va.y + vb.y)};
             diagnostics_.push_back(std::move(d));
@@ -3531,8 +3548,8 @@ public:
             d.ruleId = "REQ-CALC-005";
             std::ostringstream oss;
             oss << "Irrigation area '" << area.name << "' precipitation rate ("
-                << summary.precipitationRateMmh << " mm/h) exceeds Max. Intensity ("
-                << area.maxIntensityMmh << " mm/h).";
+                << displayNumber(summary.precipitationRateMmh) << " mm/h) exceeds Max. Intensity ("
+                << displayNumber(area.maxIntensityMmh) << " mm/h).";
             d.message = oss.str();
             d.entityId = areaId;
             summary.diagnostics.push_back(std::move(d));

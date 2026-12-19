@@ -6,6 +6,7 @@
 
 #include "irrigation/contracts/labeling.hpp"
 #include "irrigation/contracts/layers.hpp"
+#include "irrigation/contracts/number_format.hpp"
 #include "test_harness.hpp"
 
 using namespace irrigation::core;
@@ -749,4 +750,42 @@ TEST_CASE("WP6 createPipeReductions: short middle pipe keeps both reducer symbol
     CHECK_EQ(res.value->reductionsCreated, 2);
     const auto again = engine->createPipeReductions(proj, "HYDRAULIC_LABELS");
     CHECK_EQ(again.value->reductionsCreated, 0);
+}
+
+TEST_CASE("Labeling: decimal-comma display separator in label text and template operands") {
+    struct FormatGuard {
+        DisplayNumberFormat saved = displayNumberFormat();
+        FormatGuard() { setDisplayNumberFormat(makeDisplayNumberFormat(',')); }
+        ~FormatGuard() { setDisplayNumberFormat(saved); }
+    } guard;
+
+    Project proj = makeLabelTestProject();
+    HydraulicJunctionEntity j1;
+    j1.position = {0.0, 0.0};
+    const EntityId j1Id = proj.addEntity(j1);
+    HydraulicJunctionEntity j2;
+    j2.position = {12.5, 0.0};
+    const EntityId j2Id = proj.addEntity(j2);
+    PipeEntity pipe;
+    pipe.startNodeId = j1Id;
+    pipe.endNodeId = j2Id;
+    pipe.catalogPipeId = "P-PVC-25";
+    pipe.base.userAttributes = "DEPTH=0.75";
+    const EntityId pipeId = proj.addEntity(pipe);
+
+    // Output uses the display separator.
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0,1#", proj, pipeId), std::string("12,5"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0.1#", proj, pipeId), std::string("12,5"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH#", proj, pipeId), std::string("12,5"));
+    // Operands accept ',' as well as '.'.
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH*1,5#", proj, pipeId), std::string("18,75"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH*1.5#", proj, pipeId), std::string("18,75"));
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH+[0,25]#", proj, pipeId), std::string("12,75"));
+    // Spec order: step first, then the operator and operand.
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0,1*1,5#", proj, pipeId), std::string("18,8"));
+    // Bracketed keyword operand with step.
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH-[#DEPTH#];0,01#", proj, pipeId),
+             std::string("11,75"));
+    // Stored label metadata stays machine-format ('.').
+    CHECK_EQ(evaluateEntityLabelTemplate("#LENGTH;0,5#", proj, pipeId), std::string("12,5"));
 }

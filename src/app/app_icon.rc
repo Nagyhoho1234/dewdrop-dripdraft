@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 IrrigationApp Contributors
+
+IDI_ICON1 ICON "../../resources/branding/app-icon.ico"

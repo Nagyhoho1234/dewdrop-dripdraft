@@ -1,0 +1,129 @@
+THIRD-PARTY NOTICES
+===================
+
+IrrigationApp is distributed as a whole under the GNU General Public License
+version 3 (GPL-3.0-or-later). See the accompanying LICENSE file for the full
+license text, and see SOURCE_DISTRIBUTION.md (docs/SOURCE_DISTRIBUTION.md in
+the source tree) and vcpkg.json for GPL-3.0 Section 6 Corresponding Source
+information, pinned dependency versions, and reproducible build instructions.
+
+The following third-party components are linked, loaded, bundled, or used as
+test fixtures in this project:
+
+-------------------------------------------------------------------------------
+1. GNU LibreDWG 0.13.3 (vcpkg port 0.13.3#1)
+-------------------------------------------------------------------------------
+- License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+- Copyright: Copyright (C) 2009-2010, 2018-2024 Free Software Foundation, Inc.
+- Linkage / Deployment: Dynamically linked (`libredwg.dll`) into `irrigation_core`
+  and deployed alongside `irrigation_app.exe` and test executables for native
+  binary DWG read/write support.
+- Corresponding Source Code:
+  - Official GNU archive: https://ftp.gnu.org/gnu/libredwg/libredwg-0.13.3.tar.xz
+  - Upstream Git tag: https://github.com/LibreDWG/libredwg/tree/0.13.3
+  - Project homepage: https://www.gnu.org/software/libredwg/
+  - vcpkg port pin: `libredwg[core,tools]:x64-windows@0.13.3#1`
+- Notes: All original LibreDWG copyright and license headers are retained.
+
+-------------------------------------------------------------------------------
+2. Qt 6.8.3 (`Core`, `Gui`, `Widgets`, `Svg`, `SvgWidgets`, `PrintSupport`, `Test`)
+-------------------------------------------------------------------------------
+- License: GNU Lesser General Public License v3.0 (LGPL-3.0) / GPL-3.0
+- Copyright: Copyright (C) The Qt Company Ltd. and other contributors.
+- Linkage / Deployment: Dynamically linked (`Qt6*.dll` + platform, style,
+  imageformat, iconengine, generic, networkinformation, and TLS plugins including
+  `qwindows.dll`/`qwindowsd.dll` and `qoffscreen.dll`/`qoffscreend.dll`).
+- Source / Homepage: https://download.qt.io/official_releases/qt/6.8/6.8.3/
+  https://www.qt.io/licensing/ / https://code.qt.io/
+
+-------------------------------------------------------------------------------
+3. GNU libiconv & libcharset 1.18 (vcpkg port 1.18#3)
+-------------------------------------------------------------------------------
+- License: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
+- Copyright: Copyright (C) 1991, 1999-2024 Free Software Foundation, Inc.
+- Linkage / Deployment: Transitive dynamic runtime dependencies of `libredwg.dll`
+  (`iconv-2.dll`, `charset-1.dll`), deployed alongside executables.
+- Corresponding Source Code:
+  - Official GNU archive: https://ftp.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz
+  - Mirror used by vcpkg: https://ftpmirror.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz
+  - Project homepage: https://www.gnu.org/software/libiconv/
+  - vcpkg port pin: `libiconv:x64-windows@1.18#3`
+
+-------------------------------------------------------------------------------
+4. SQLite 3.52.0 (vcpkg port 3.52.0)
+-------------------------------------------------------------------------------
+- License: Public Domain (`blessing`)
+- Copyright / Dedication: https://www.sqlite.org/copyright.html
+- Linkage / Deployment: Dynamically linked (`sqlite3.dll`) into `irrigation_core`
+  for `.irrcat` component catalog storage.
+- Corresponding Source Code:
+  - Official amalgamation archive: https://sqlite.org/2026/sqlite-autoconf-3520000.tar.gz
+  - Project homepage: https://sqlite.org/
+  - vcpkg port pin: `sqlite3[core,json1,rtree,tool]:x64-windows@3.52.0`
+
+-------------------------------------------------------------------------------
+5. nlohmann/json 3.12.0 (vcpkg port 3.12.0#2)
+-------------------------------------------------------------------------------
+- License: MIT License
+- Copyright: Copyright (c) 2013-2025 Niels Lohmann
+- Linkage / Deployment: Header-only library compiled into `irrigation_core` for
+  deterministic `.irrproj` JSON persistence.
+- Source / Homepage: https://github.com/nlohmann/json (tag `v3.12.0`)
+- vcpkg port pin: `nlohmann-json:x64-windows@3.12.0#2`
+
+MIT License
+
+Copyright (c) 2013-2025 Niels Lohmann
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+6. Windows System Library (`gdi32.lib` / `gdi32.dll`)
+-------------------------------------------------------------------------------
+- License: Microsoft Windows OS System Library (GPL-3.0 Section 1 exception)
+- Linkage / Deployment: Dynamically linked on Windows for WMF/EMF metafile
+  rendering and Enhanced Metafile export; not redistributed.
+
+-------------------------------------------------------------------------------
+7. Microsoft Visual C++ Redistributable Runtime (UCRT / CRT)
+-------------------------------------------------------------------------------
+- License: Microsoft Visual Studio Runtime Redistributable (GPL-3.0 Section 1
+  System Library exception where applicable; installed via CMake
+  `InstallRequiredSystemLibraries`).
+- Linkage / Deployment: Dynamically linked runtime DLLs packaged for Release
+  distribution so the application runs on clean Windows installations.
+
+-------------------------------------------------------------------------------
+8. Icon & Branding Assets (`resources/icons/`, `resources/branding/`)
+-------------------------------------------------------------------------------
+- License & Provenance: See `ICONS_LICENSE.md` (`resources/icons/LICENSE.md` in
+  the source tree), bundled alongside the application. All SVG icon and
+  branding files are original vector assets authored specifically for
+  IrrigationApp and licensed under the MIT License (Copyright (c) 2026
+  IrrigationApp Contributors), compatible with GPL-3.0. No third-party SVG
+  files or commercial artwork derivatives were copied verbatim.
+
+-------------------------------------------------------------------------------
+9. Binary DWG Test Fixtures (`testdata/dwg/`) — TEST ONLY
+-------------------------------------------------------------------------------
+- Origin: GNU LibreDWG 0.13.3 public test-data suite
+  (`sample_2000.dwg`, `sample_2018.dwg`, `external_mixed_2000.dwg` from `example_2000.dwg`)
+- License: GPL-3.0-or-later (Copyright Free Software Foundation, Inc.)
+- Deployment: Used solely by automated tests; NOT bundled with the runtime
+  application binary distribution.

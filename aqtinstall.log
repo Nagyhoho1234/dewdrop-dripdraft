@@ -1,0 +1,509 @@
+2026-12-19 16:37:22,831 - aqt.main - INFO - installer 83788 aqtinstall(aqt) v3.3.0 on Python 3.12.6 [CPython MSC v.1940 64 bit (AMD64)]
+2026-12-19 16:37:22,832 - aqt.helper - DEBUG - helper 83788 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/Updates.xml.sha256
+2026-12-19 16:37:23,959 - aqt.helper - DEBUG - helper 83788 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/extensions/qtwebengine/683/msvc2022_64/Updates.xml.sha256
+2026-12-19 16:37:24,894 - aqt.archives - INFO - archives 83788 Found extension qtwebengine
+2026-12-19 16:37:24,895 - aqt.helper - DEBUG - helper 83788 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/extensions/qtpdf/683/msvc2022_64/Updates.xml.sha256
+2026-12-19 16:37:25,820 - aqt.archives - INFO - archives 83788 Found extension qtpdf
+2026-12-19 16:37:25,830 - aqt.main - ERROR - installer 83788 The packages ['qtsvg'] were not found while parsing XML of package information!
+==============================Suggested follow-up:==============================
+* Please use 'aqt list-qt windows desktop --modules 6.8.3 <arch>' to show modules available.
+2026-12-19 16:37:29,461 - aqt.main - INFO - installer 76964 aqtinstall(aqt) v3.3.0 on Python 3.12.6 [CPython MSC v.1940 64 bit (AMD64)]
+2026-12-19 16:37:29,462 - aqt.helper - DEBUG - helper 76964 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/Updates.xml.sha256
+2026-12-19 16:37:30,447 - aqt.helper - DEBUG - helper 76964 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/extensions/qtwebengine/683/msvc2022_64/Updates.xml.sha256
+2026-12-19 16:37:31,373 - aqt.archives - INFO - archives 76964 Found extension qtwebengine
+2026-12-19 16:37:31,373 - aqt.helper - DEBUG - helper 76964 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/extensions/qtpdf/683/msvc2022_64/Updates.xml.sha256
+2026-12-19 16:37:32,255 - aqt.archives - INFO - archives 76964 Found extension qtpdf
+2026-12-19 16:37:32,737 - aqt.helper - DEBUG - helper 119484 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:37:32,739 - aqt.helper - DEBUG - helper 203936 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:37:32,741 - aqt.helper - DEBUG - helper 131440 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:37:32,742 - aqt.helper - DEBUG - helper 299612 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:37:33,526 - aqt.helper - INFO - helper 299612 Downloading qttools...
+2026-12-19 16:37:33,527 - aqt.helper - INFO - helper 131440 Downloading qtdeclarative...
+2026-12-19 16:37:33,532 - aqt.helper - INFO - helper 119484 Downloading qtbase...
+tps://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:33,527 - aqt.installer - DEBUG - installer 131440 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:33,532 - aqt.installer - DEBUG - installer 119484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:33,532 - aqt.helper - INFO - helper 203936 Downloading qtsvg...
+2026-12-19 16:37:33,533 - aqt.installer - DEBUG - installer 203936 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:34,305 - aqt.helper - DEBUG - helper 299612 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:34,305 - aqt.helper - DEBUG - helper 131440 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:34,305 - aqt.helper - INFO - helper 131440 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:34,308 - aqt.helper - DEBUG - helper 203936 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:34,308 - aqt.helper - INFO - helper 203936 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:34,320 - aqt.helper - DEBUG - helper 119484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:34,320 - aqt.helper - INFO - helper 119484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:34,869 - aqt.helper - INFO - helper 203936 Downloading qtsvg: attempt #2...
+2026-12-19 16:37:34,869 - aqt.installer - DEBUG - installer 203936 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:35,320 - aqt.helper - DEBUG - helper 203936 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:35,320 - aqt.helper - INFO - helper 203936 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:35,911 - aqt.helper - INFO - helper 203936 Downloading qtsvg: attempt #3...
+2026-12-19 16:37:35,912 - aqt.installer - DEBUG - installer 203936 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:36,058 - aqt.helper - INFO - helper 119484 Downloading qtbase: attempt #2...
+2026-12-19 16:37:36,058 - aqt.installer - DEBUG - installer 119484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:36,059 - aqt.helper - INFO - helper 131440 Downloading qtdeclarative: attempt #2...
+2026-12-19 16:37:36,059 - aqt.installer - DEBUG - installer 131440 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:36,168 - aqt.helper - INFO - helper 299612 Downloading qttools: attempt #2...
+2026-12-19 16:37:36,168 - aqt.installer - DEBUG - installer 299612 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:36,453 - aqt.helper - DEBUG - helper 203936 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:36,454 - aqt.helper - INFO - helper 203936 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:36,802 - aqt.helper - DEBUG - helper 119484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:36,802 - aqt.helper - INFO - helper 119484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:36,803 - aqt.helper - DEBUG - helper 131440 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:36,803 - aqt.helper - INFO - helper 131440 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:36,892 - aqt.helper - DEBUG - helper 299612 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:36,892 - aqt.helper - INFO - helper 299612 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:36,944 - aqt.helper - INFO - helper 203936 Downloading qtsvg: attempt #4...
+2026-12-19 16:37:36,944 - aqt.installer - DEBUG - installer 203936 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:37,417 - aqt.helper - INFO - helper 119484 Downloading qtbase: attempt #3...
+2026-12-19 16:37:37,417 - aqt.installer - DEBUG - installer 119484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:37,425 - aqt.helper - INFO - helper 131440 Downloading qtdeclarative: attempt #3...
+2026-12-19 16:37:37,425 - aqt.installer - DEBUG - installer 131440 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:37,562 - aqt.helper - DEBUG - helper 203936 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:37,562 - aqt.helper - INFO - helper 203936 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:38,117 - aqt.helper - DEBUG - helper 119484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:38,117 - aqt.helper - INFO - helper 119484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:38,157 - aqt.helper - DEBUG - helper 131440 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:38,157 - aqt.helper - INFO - helper 131440 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:38,277 - aqt.helper - INFO - helper 203936 Downloading qtsvg: attempt #5...
+2026-12-19 16:37:38,278 - aqt.installer - DEBUG - installer 203936 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:38,375 - aqt.helper - INFO - helper 299612 Downloading qttools: attempt #3...
+2026-12-19 16:37:38,376 - aqt.installer - DEBUG - installer 299612 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:38,767 - aqt.helper - INFO - helper 119484 Downloading qtbase: attempt #4...
+2026-12-19 16:37:38,767 - aqt.installer - DEBUG - installer 119484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:38,788 - aqt.helper - INFO - helper 131440 Downloading qtdeclarative: attempt #4...
+2026-12-19 16:37:38,788 - aqt.installer - DEBUG - installer 131440 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:38,984 - aqt.helper - DEBUG - helper 203936 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:38,985 - aqt.helper - INFO - helper 203936 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:39,042 - aqt.helper - DEBUG - helper 299612 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:39,042 - aqt.helper - INFO - helper 299612 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:39,518 - aqt.helper - DEBUG - helper 119484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:39,518 - aqt.helper - INFO - helper 119484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:39,518 - aqt.helper - DEBUG - helper 131440 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:39,519 - aqt.helper - INFO - helper 131440 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:39,598 - aqt.helper - DEBUG - helper 203936 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:37:39,627 - aqt.helper - INFO - helper 299612 Downloading qttools: attempt #4...
+2026-12-19 16:37:39,627 - aqt.installer - DEBUG - installer 299612 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:40,168 - aqt.helper - INFO - helper 131440 Downloading qtdeclarative: attempt #5...
+2026-12-19 16:37:40,168 - aqt.installer - DEBUG - installer 131440 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:40,193 - aqt.helper - INFO - helper 119484 Downloading qtbase: attempt #5...
+2026-12-19 16:37:40,195 - aqt.installer - DEBUG - installer 119484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:40,357 - aqt.helper - INFO - helper 203936 Downloading qttranslations...
+2026-12-19 16:37:40,357 - aqt.installer - DEBUG - installer 203936 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:40,382 - aqt.helper - DEBUG - helper 299612 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:40,382 - aqt.helper - INFO - helper 299612 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:40,988 - aqt.helper - DEBUG - helper 131440 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:40,988 - aqt.helper - INFO - helper 131440 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:41,093 - aqt.helper - DEBUG - helper 119484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:41,093 - aqt.helper - INFO - helper 119484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:41,158 - aqt.helper - INFO - helper 299612 Downloading qttools: attempt #5...
+2026-12-19 16:37:41,158 - aqt.installer - DEBUG - installer 299612 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:41,210 - aqt.helper - DEBUG - helper 203936 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:41,210 - aqt.helper - INFO - helper 203936 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:41,550 - aqt.helper - DEBUG - helper 131440 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z.sha256
+2026-12-19 16:37:41,745 - aqt.helper - DEBUG - helper 119484 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z.sha256
+2026-12-19 16:37:41,888 - aqt.helper - INFO - helper 203936 Downloading qttranslations: attempt #2...
+2026-12-19 16:37:41,889 - aqt.installer - DEBUG - installer 203936 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:41,931 - aqt.helper - DEBUG - helper 299612 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:41,932 - aqt.helper - INFO - helper 299612 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:42,238 - aqt.helper - INFO - helper 131440 Downloading d3dcompiler_47...
+2026-12-19 16:37:42,238 - aqt.installer - DEBUG - installer 131440 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:37:42,497 - aqt.helper - INFO - helper 119484 Downloading opengl32sw...
+2026-12-19 16:37:42,498 - aqt.installer - DEBUG - installer 119484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:37:42,635 - aqt.helper - DEBUG - helper 203936 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:42,635 - aqt.helper - INFO - helper 203936 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:42,839 - aqt.helper - DEBUG - helper 131440 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:37:42,839 - aqt.helper - INFO - helper 131440 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:43,224 - aqt.helper - DEBUG - helper 119484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:37:43,224 - aqt.helper - INFO - helper 119484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:43,276 - aqt.helper - INFO - helper 203936 Downloading qttranslations: attempt #3...
+2026-12-19 16:37:43,276 - aqt.installer - DEBUG - installer 203936 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:43,371 - aqt.helper - INFO - helper 131440 Downloading d3dcompiler_47: attempt #2...
+2026-12-19 16:37:43,371 - aqt.installer - DEBUG - installer 131440 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:37:43,801 - aqt.helper - INFO - helper 119484 Downloading opengl32sw: attempt #2...
+2026-12-19 16:37:43,801 - aqt.installer - DEBUG - installer 119484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:37:43,996 - aqt.helper - DEBUG - helper 203936 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:43,996 - aqt.helper - INFO - helper 203936 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:44,031 - aqt.helper - DEBUG - helper 131440 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:37:44,031 - aqt.helper - INFO - helper 131440 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:44,326 - aqt.helper - DEBUG - helper 119484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:37:44,326 - aqt.helper - INFO - helper 119484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:44,615 - aqt.helper - INFO - helper 203936 Downloading qttranslations: attempt #4...
+2026-12-19 16:37:44,615 - aqt.installer - DEBUG - installer 203936 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:44,655 - aqt.helper - INFO - helper 131440 Downloading d3dcompiler_47: attempt #3...
+2026-12-19 16:37:44,655 - aqt.installer - DEBUG - installer 131440 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:37:44,795 - aqt.helper - INFO - helper 119484 Downloading opengl32sw: attempt #3...
+2026-12-19 16:37:44,795 - aqt.installer - DEBUG - installer 119484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:37:45,310 - aqt.helper - DEBUG - helper 203936 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:45,310 - aqt.helper - INFO - helper 203936 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:45,384 - aqt.helper - DEBUG - helper 131440 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:37:45,384 - aqt.helper - INFO - helper 131440 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:45,443 - aqt.helper - DEBUG - helper 119484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:37:45,443 - aqt.helper - INFO - helper 119484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:45,949 - aqt.helper - INFO - helper 203936 Downloading qttranslations: attempt #5...
+2026-12-19 16:37:45,950 - aqt.installer - DEBUG - installer 203936 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:46,005 - aqt.helper - INFO - helper 131440 Downloading d3dcompiler_47: attempt #4...
+2026-12-19 16:37:46,005 - aqt.installer - DEBUG - installer 131440 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:37:46,054 - aqt.helper - INFO - helper 119484 Downloading opengl32sw: attempt #4...
+2026-12-19 16:37:46,054 - aqt.installer - DEBUG - installer 119484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:37:46,613 - aqt.helper - DEBUG - helper 203936 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:46,613 - aqt.helper - INFO - helper 203936 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:46,735 - aqt.helper - DEBUG - helper 131440 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:37:46,735 - aqt.helper - INFO - helper 131440 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:46,743 - aqt.helper - DEBUG - helper 119484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:37:46,743 - aqt.helper - INFO - helper 119484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:47,197 - aqt.helper - INFO - helper 131440 Downloading d3dcompiler_47: attempt #5...
+2026-12-19 16:37:47,197 - aqt.installer - DEBUG - installer 131440 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:37:47,658 - aqt.helper - DEBUG - helper 131440 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:37:47,658 - aqt.helper - INFO - helper 131440 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:48,094 - aqt.helper - INFO - helper 119484 Downloading opengl32sw: attempt #5...
+2026-12-19 16:37:48,094 - aqt.installer - DEBUG - installer 119484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:37:48,561 - aqt.helper - DEBUG - helper 119484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:37:48,562 - aqt.helper - INFO - helper 119484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:51,006 - aqt.installer - WARNING - installer 76964 Caught ArchiveChecksumError, terminating installer workers
+2026-12-19 16:37:51,029 - aqt.main - ERROR - installer 76964 Downloaded file 6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z is corrupted! Detect checksum error.
+Expect 48d1d798894cbf8696a0010fcfdeafea652b35159c56ea2060ee85ce3d0048f7: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+Actual d68ac4fc6ae324a37909a580e8ed3cf471db9851e0799c94f4dc2986b67886cc: qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:54,616 - aqt.main - INFO - installer 113008 aqtinstall(aqt) v3.3.0 on Python 3.12.6 [CPython MSC v.1940 64 bit (AMD64)]
+2026-12-19 16:37:54,616 - aqt.helper - DEBUG - helper 113008 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/Updates.xml.sha256
+2026-12-19 16:37:55,579 - aqt.helper - DEBUG - helper 113008 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/extensions/qtwebengine/683/msvc2022_64/Updates.xml.sha256
+2026-12-19 16:37:56,500 - aqt.archives - INFO - archives 113008 Found extension qtwebengine
+2026-12-19 16:37:56,501 - aqt.helper - DEBUG - helper 113008 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/extensions/qtpdf/683/msvc2022_64/Updates.xml.sha256
+2026-12-19 16:37:57,370 - aqt.archives - INFO - archives 113008 Found extension qtpdf
+2026-12-19 16:37:57,852 - aqt.helper - DEBUG - helper 303484 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:37:57,854 - aqt.helper - DEBUG - helper 336964 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:37:57,861 - aqt.helper - DEBUG - helper 253920 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:37:57,862 - aqt.helper - DEBUG - helper 310448 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:37:58,603 - aqt.helper - INFO - helper 303484 Downloading qtbase...
+2026-12-19 16:37:58,603 - aqt.installer - DEBUG - installer 303484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:58,644 - aqt.helper - INFO - helper 253920 Downloading qtdeclarative...
+2026-12-19 16:37:58,644 - aqt.installer - DEBUG - installer 253920 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:58,650 - aqt.helper - INFO - helper 336964 Downloading qtsvg...
+2026-12-19 16:37:58,651 - aqt.installer - DEBUG - installer 336964 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:58,653 - aqt.helper - INFO - helper 310448 Downloading qttools...
+2026-12-19 16:37:58,654 - aqt.installer - DEBUG - installer 310448 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:59,343 - aqt.helper - DEBUG - helper 303484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:59,343 - aqt.helper - INFO - helper 303484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:59,415 - aqt.helper - DEBUG - helper 253920 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:59,416 - aqt.helper - INFO - helper 253920 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:59,424 - aqt.helper - DEBUG - helper 336964 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:59,424 - aqt.helper - INFO - helper 336964 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:59,428 - aqt.helper - DEBUG - helper 310448 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:37:59,428 - aqt.helper - INFO - helper 310448 Redirected: ftp.icm.edu.pl
+2026-12-19 16:37:59,887 - aqt.helper - INFO - helper 303484 Downloading qtbase: attempt #2...
+2026-12-19 16:37:59,887 - aqt.installer - DEBUG - installer 303484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:00,007 - aqt.helper - INFO - helper 310448 Downloading qttools: attempt #2...
+2026-12-19 16:38:00,007 - aqt.installer - DEBUG - installer 310448 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:00,432 - aqt.helper - DEBUG - helper 303484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:00,432 - aqt.helper - INFO - helper 303484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:00,560 - aqt.helper - DEBUG - helper 310448 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:00,560 - aqt.helper - INFO - helper 310448 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:00,965 - aqt.helper - INFO - helper 253920 Downloading qtdeclarative: attempt #2...
+2026-12-19 16:38:00,965 - aqt.installer - DEBUG - installer 253920 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:01,004 - aqt.helper - INFO - helper 336964 Downloading qtsvg: attempt #2...
+2026-12-19 16:38:01,004 - aqt.installer - DEBUG - installer 336964 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:01,069 - aqt.helper - INFO - helper 310448 Downloading qttools: attempt #3...
+2026-12-19 16:38:01,069 - aqt.installer - DEBUG - installer 310448 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:01,641 - aqt.helper - DEBUG - helper 253920 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:01,641 - aqt.helper - INFO - helper 253920 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:01,706 - aqt.helper - DEBUG - helper 336964 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:01,707 - aqt.helper - INFO - helper 336964 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:01,728 - aqt.helper - DEBUG - helper 310448 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:01,728 - aqt.helper - INFO - helper 310448 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:02,253 - aqt.helper - INFO - helper 310448 Downloading qttools: attempt #4...
+2026-12-19 16:38:02,253 - aqt.installer - DEBUG - installer 310448 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:02,309 - aqt.helper - INFO - helper 336964 Downloading qtsvg: attempt #3...
+2026-12-19 16:38:02,309 - aqt.installer - DEBUG - installer 336964 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:02,836 - aqt.helper - DEBUG - helper 310448 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:02,836 - aqt.helper - INFO - helper 310448 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:02,934 - aqt.helper - DEBUG - helper 336964 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:02,934 - aqt.helper - INFO - helper 336964 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:03,092 - aqt.helper - INFO - helper 253920 Downloading qtdeclarative: attempt #3...
+2026-12-19 16:38:03,093 - aqt.installer - DEBUG - installer 253920 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:03,391 - aqt.helper - INFO - helper 310448 Downloading qttools: attempt #5...
+2026-12-19 16:38:03,391 - aqt.installer - DEBUG - installer 310448 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:03,520 - aqt.helper - INFO - helper 336964 Downloading qtsvg: attempt #4...
+2026-12-19 16:38:03,520 - aqt.installer - DEBUG - installer 336964 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:03,705 - aqt.helper - DEBUG - helper 253920 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:03,705 - aqt.helper - INFO - helper 253920 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:03,980 - aqt.helper - DEBUG - helper 310448 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:03,980 - aqt.helper - INFO - helper 310448 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:04,161 - aqt.helper - DEBUG - helper 336964 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:04,161 - aqt.helper - INFO - helper 336964 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:04,189 - aqt.helper - INFO - helper 253920 Downloading qtdeclarative: attempt #4...
+2026-12-19 16:38:04,189 - aqt.installer - DEBUG - installer 253920 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:04,641 - aqt.helper - INFO - helper 336964 Downloading qtsvg: attempt #5...
+2026-12-19 16:38:04,642 - aqt.installer - DEBUG - installer 336964 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:04,773 - aqt.helper - DEBUG - helper 253920 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:04,774 - aqt.helper - INFO - helper 253920 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:05,094 - aqt.helper - DEBUG - helper 336964 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:05,094 - aqt.helper - INFO - helper 336964 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:05,451 - aqt.helper - INFO - helper 303484 Downloading qtbase: attempt #3...
+2026-12-19 16:38:05,451 - aqt.installer - DEBUG - installer 303484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:05,516 - aqt.helper - DEBUG - helper 310448 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:38:06,037 - aqt.helper - DEBUG - helper 303484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:06,037 - aqt.helper - INFO - helper 303484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:06,184 - aqt.helper - INFO - helper 310448 Downloading qttranslations...
+2026-12-19 16:38:06,184 - aqt.installer - DEBUG - installer 310448 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:06,239 - aqt.helper - INFO - helper 253920 Downloading qtdeclarative: attempt #5...
+2026-12-19 16:38:06,240 - aqt.installer - DEBUG - installer 253920 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:06,543 - aqt.helper - DEBUG - helper 336964 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z.sha256
+2026-12-19 16:38:06,885 - aqt.helper - DEBUG - helper 310448 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:06,885 - aqt.helper - INFO - helper 310448 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:06,924 - aqt.helper - DEBUG - helper 253920 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:06,924 - aqt.helper - INFO - helper 253920 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:07,056 - aqt.helper - INFO - helper 336964 Downloading d3dcompiler_47...
+2026-12-19 16:38:07,056 - aqt.installer - DEBUG - installer 336964 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:38:07,540 - aqt.helper - DEBUG - helper 336964 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:38:07,540 - aqt.helper - INFO - helper 336964 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:07,902 - aqt.helper - INFO - helper 336964 Downloading d3dcompiler_47: attempt #2...
+2026-12-19 16:38:07,902 - aqt.installer - DEBUG - installer 336964 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:38:08,531 - aqt.helper - INFO - helper 310448 Downloading qttranslations: attempt #2...
+2026-12-19 16:38:08,531 - aqt.installer - DEBUG - installer 310448 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:08,543 - aqt.helper - DEBUG - helper 253920 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z.sha256
+2026-12-19 16:38:08,608 - aqt.helper - DEBUG - helper 336964 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:38:08,608 - aqt.helper - INFO - helper 336964 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:09,238 - aqt.helper - INFO - helper 336964 Downloading d3dcompiler_47: attempt #3...
+2026-12-19 16:38:09,238 - aqt.installer - DEBUG - installer 336964 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:38:09,245 - aqt.helper - DEBUG - helper 310448 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:09,245 - aqt.helper - INFO - helper 310448 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:09,281 - aqt.helper - INFO - helper 253920 Downloading opengl32sw...
+2026-12-19 16:38:09,281 - aqt.installer - DEBUG - installer 253920 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:38:09,508 - aqt.helper - INFO - helper 303484 Downloading qtbase: attempt #4...
+2026-12-19 16:38:09,508 - aqt.installer - DEBUG - installer 303484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:09,994 - aqt.helper - INFO - helper 310448 Downloading qttranslations: attempt #3...
+2026-12-19 16:38:09,994 - aqt.installer - DEBUG - installer 310448 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:10,019 - aqt.helper - DEBUG - helper 336964 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:38:10,019 - aqt.helper - INFO - helper 336964 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:10,065 - aqt.helper - DEBUG - helper 253920 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:38:10,065 - aqt.helper - INFO - helper 253920 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:10,165 - aqt.helper - DEBUG - helper 303484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:10,165 - aqt.helper - INFO - helper 303484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:10,697 - aqt.helper - INFO - helper 253920 Downloading opengl32sw: attempt #2...
+2026-12-19 16:38:10,698 - aqt.installer - DEBUG - installer 253920 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:38:10,708 - aqt.helper - DEBUG - helper 310448 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:10,708 - aqt.helper - INFO - helper 310448 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:10,762 - aqt.helper - INFO - helper 303484 Downloading qtbase: attempt #5...
+2026-12-19 16:38:10,762 - aqt.installer - DEBUG - installer 303484 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:11,382 - aqt.helper - INFO - helper 310448 Downloading qttranslations: attempt #4...
+2026-12-19 16:38:11,382 - aqt.installer - DEBUG - installer 310448 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:11,429 - aqt.helper - DEBUG - helper 253920 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:38:11,429 - aqt.helper - INFO - helper 253920 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:11,456 - aqt.helper - DEBUG - helper 303484 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:11,456 - aqt.helper - INFO - helper 303484 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:11,854 - aqt.helper - DEBUG - helper 310448 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:11,854 - aqt.helper - INFO - helper 310448 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:12,810 - aqt.helper - INFO - helper 253920 Downloading opengl32sw: attempt #3...
+2026-12-19 16:38:12,811 - aqt.installer - DEBUG - installer 253920 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:38:13,264 - aqt.helper - DEBUG - helper 253920 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:38:13,264 - aqt.helper - INFO - helper 253920 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:13,457 - aqt.helper - INFO - helper 336964 Downloading d3dcompiler_47: attempt #4...
+2026-12-19 16:38:13,457 - aqt.installer - DEBUG - installer 336964 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:38:13,647 - aqt.helper - INFO - helper 253920 Downloading opengl32sw: attempt #4...
+2026-12-19 16:38:13,647 - aqt.installer - DEBUG - installer 253920 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:38:13,984 - aqt.helper - DEBUG - helper 336964 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:38:13,984 - aqt.helper - INFO - helper 336964 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:14,159 - aqt.helper - DEBUG - helper 253920 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:38:14,159 - aqt.helper - INFO - helper 253920 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:14,560 - aqt.helper - INFO - helper 253920 Downloading opengl32sw: attempt #5...
+2026-12-19 16:38:14,560 - aqt.installer - DEBUG - installer 253920 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:38:15,071 - aqt.helper - DEBUG - helper 253920 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:38:15,071 - aqt.helper - INFO - helper 253920 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:15,814 - aqt.helper - INFO - helper 310448 Downloading qttranslations: attempt #5...
+2026-12-19 16:38:15,815 - aqt.installer - DEBUG - installer 310448 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:16,292 - aqt.helper - DEBUG - helper 310448 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:16,292 - aqt.helper - INFO - helper 310448 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:17,848 - aqt.helper - INFO - helper 336964 Downloading d3dcompiler_47: attempt #5...
+2026-12-19 16:38:17,848 - aqt.installer - DEBUG - installer 336964 Download URL: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:38:18,312 - aqt.helper - DEBUG - helper 336964 Asked to redirect(302) to: https://ftp.icm.edu.pl/packages/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:38:18,312 - aqt.helper - INFO - helper 336964 Redirected: ftp.icm.edu.pl
+2026-12-19 16:38:18,720 - aqt.installer - WARNING - installer 113008 Caught ArchiveChecksumError, terminating installer workers
+2026-12-19 16:38:18,742 - aqt.main - ERROR - installer 113008 Downloaded file 6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z is corrupted! Detect checksum error.
+Expect 76ac7b8c86ca72b6608f1d41ee848aeab19663536990b4968ce52db8ec980bc3: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+Actual d68ac4fc6ae324a37909a580e8ed3cf471db9851e0799c94f4dc2986b67886cc: qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:24,252 - aqt.main - INFO - installer 118764 aqtinstall(aqt) v3.3.0 on Python 3.12.6 [CPython MSC v.1940 64 bit (AMD64)]
+2026-12-19 16:38:24,252 - aqt.helper - DEBUG - helper 118764 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/Updates.xml.sha256
+2026-12-19 16:38:27,448 - aqt.helper - DEBUG - helper 118764 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/extensions/qtwebengine/683/msvc2022_64/Updates.xml.sha256
+2026-12-19 16:38:28,716 - aqt.archives - INFO - archives 118764 Found extension qtwebengine
+2026-12-19 16:38:28,717 - aqt.helper - DEBUG - helper 118764 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/extensions/qtpdf/683/msvc2022_64/Updates.xml.sha256
+2026-12-19 16:38:29,999 - aqt.archives - INFO - archives 118764 Found extension qtpdf
+2026-12-19 16:38:30,569 - aqt.helper - DEBUG - helper 37012 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:38:30,570 - aqt.helper - DEBUG - helper 16816 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:38:30,572 - aqt.helper - DEBUG - helper 161908 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:38:30,575 - aqt.helper - DEBUG - helper 82196 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:38:31,360 - aqt.helper - INFO - helper 82196 Downloading qttools...
+2026-12-19 16:38:31,360 - aqt.installer - DEBUG - installer 82196 Download URL: https://mirrors.ocf.berkeley.edu/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:31,398 - aqt.helper - INFO - helper 161908 Downloading qtdeclarative...
+2026-12-19 16:38:31,399 - aqt.helper - INFO - helper 16816 Downloading qtsvg...
+2026-12-19 16:38:31,398 - aqt.installer - DEBUG - installer 161908 Download URL: https://mirrors.ocf.berkeley.edu/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:31,399 - aqt.installer - DEBUG - installer 16816 Download URL: https://mirrors.ocf.berkeley.edu/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:31,404 - aqt.helper - INFO - helper 37012 Downloading qtbase...
+2026-12-19 16:38:31,404 - aqt.installer - DEBUG - installer 37012 Download URL: https://mirrors.ocf.berkeley.edu/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:33,700 - aqt.installer - INFO - installer 16816 Finished installation of qtsvg-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z in 3.13125230
+2026-12-19 16:38:33,714 - aqt.helper - DEBUG - helper 16816 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z.sha256
+2026-12-19 16:38:34,171 - aqt.helper - INFO - helper 16816 Downloading qttranslations...
+2026-12-19 16:38:34,171 - aqt.installer - DEBUG - installer 16816 Download URL: https://mirrors.ocf.berkeley.edu/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z
+2026-12-19 16:38:36,554 - aqt.installer - INFO - installer 16816 Finished installation of qttranslations-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z in 2.84151200
+2026-12-19 16:38:36,567 - aqt.helper - DEBUG - helper 16816 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z.sha256
+2026-12-19 16:38:37,039 - aqt.helper - INFO - helper 16816 Downloading d3dcompiler_47...
+2026-12-19 16:38:37,039 - aqt.installer - DEBUG - installer 16816 Download URL: https://mirrors.ocf.berkeley.edu/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308d3dcompiler_47-x64.7z
+2026-12-19 16:38:37,100 - aqt.installer - INFO - installer 82196 Finished installation of qttools-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z in 6.52609640
+2026-12-19 16:38:37,117 - aqt.helper - DEBUG - helper 82196 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z.sha256
+2026-12-19 16:38:37,765 - aqt.helper - INFO - helper 82196 Downloading opengl32sw...
+2026-12-19 16:38:37,766 - aqt.installer - DEBUG - installer 82196 Download URL: https://mirrors.ocf.berkeley.edu/qt/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64/6.8.3-0-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z
+2026-12-19 16:38:39,333 - aqt.installer - INFO - installer 16816 Finished installation of d3dcompiler_47-x64.7z in 2.76739150
+2026-12-19 16:38:40,683 - aqt.installer - INFO - installer 82196 Finished installation of opengl32sw-64-mesa_11_2_2-signed_sha256.7z in 3.56810100
+2026-12-19 16:38:43,259 - aqt.installer - INFO - installer 37012 Finished installation of qtbase-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z in 12.69142380
+2026-12-19 16:39:08,814 - aqt.installer - INFO - installer 161908 Finished installation of qtdeclarative-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-X86_64.7z in 38.24326120
+2026-12-19 16:39:09,000 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\bin\qmake.exe
+2026-12-19 16:39:09,006 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Concurrent.prl
+2026-12-19 16:39:09,012 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Concurrentd.prl
+2026-12-19 16:39:09,017 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Core.prl
+2026-12-19 16:39:09,023 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Cored.prl
+2026-12-19 16:39:09,027 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6DBus.prl
+2026-12-19 16:39:09,033 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6DBusd.prl
+2026-12-19 16:39:09,038 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Designer.prl
+2026-12-19 16:39:09,042 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6DesignerComponents.prl
+2026-12-19 16:39:09,048 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6DesignerComponentsd.prl
+2026-12-19 16:39:09,054 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Designerd.prl
+2026-12-19 16:39:09,058 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6DeviceDiscoverySupport.prl
+2026-12-19 16:39:09,063 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6DeviceDiscoverySupportd.prl
+2026-12-19 16:39:09,068 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6EntryPoint.prl
+2026-12-19 16:39:09,073 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6EntryPointd.prl
+2026-12-19 16:39:09,077 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6ExampleIcons.prl
+2026-12-19 16:39:09,083 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6ExampleIconsd.prl
+2026-12-19 16:39:09,089 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6ExamplesAssetDownloader.prl
+2026-12-19 16:39:09,093 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6ExamplesAssetDownloaderd.prl
+2026-12-19 16:39:09,098 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6FbSupport.prl
+2026-12-19 16:39:09,103 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6FbSupportd.prl
+2026-12-19 16:39:09,108 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Gui.prl
+2026-12-19 16:39:09,112 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Guid.prl
+2026-12-19 16:39:09,117 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Help.prl
+2026-12-19 16:39:09,122 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Helpd.prl
+2026-12-19 16:39:09,126 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsAnimation.prl
+2026-12-19 16:39:09,130 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsAnimationd.prl
+2026-12-19 16:39:09,136 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsFolderListModel.prl
+2026-12-19 16:39:09,140 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsFolderListModeld.prl
+2026-12-19 16:39:09,144 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsPlatform.prl
+2026-12-19 16:39:09,149 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsPlatformd.prl
+2026-12-19 16:39:09,153 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsQmlModels.prl
+2026-12-19 16:39:09,158 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsQmlModelsd.prl
+2026-12-19 16:39:09,162 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsSettings.prl
+2026-12-19 16:39:09,166 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsSettingsd.prl
+2026-12-19 16:39:09,171 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsSharedImage.prl
+2026-12-19 16:39:09,175 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsSharedImaged.prl
+2026-12-19 16:39:09,180 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsWavefrontMesh.prl
+2026-12-19 16:39:09,185 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6LabsWavefrontMeshd.prl
+2026-12-19 16:39:09,189 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Network.prl
+2026-12-19 16:39:09,194 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Networkd.prl
+2026-12-19 16:39:09,199 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6OpenGL.prl
+2026-12-19 16:39:09,203 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6OpenGLd.prl
+2026-12-19 16:39:09,208 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6OpenGLWidgets.prl
+2026-12-19 16:39:09,212 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6OpenGLWidgetsd.prl
+2026-12-19 16:39:09,217 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6PacketProtocol.prl
+2026-12-19 16:39:09,222 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6PacketProtocold.prl
+2026-12-19 16:39:09,227 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6PrintSupport.prl
+2026-12-19 16:39:09,233 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6PrintSupportd.prl
+2026-12-19 16:39:09,239 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Qml.prl
+2026-12-19 16:39:09,243 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlAssetDownloader.prl
+2026-12-19 16:39:09,247 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlAssetDownloaderd.prl
+2026-12-19 16:39:09,252 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlCompiler.prl
+2026-12-19 16:39:09,258 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlCompilerd.prl
+2026-12-19 16:39:09,263 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlCore.prl
+2026-12-19 16:39:09,267 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlCored.prl
+2026-12-19 16:39:09,272 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Qmld.prl
+2026-12-19 16:39:09,278 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlDebug.prl
+2026-12-19 16:39:09,283 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlDebugd.prl
+2026-12-19 16:39:09,288 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlDom.prl
+2026-12-19 16:39:09,293 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlDomd.prl
+2026-12-19 16:39:09,296 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlLocalStorage.prl
+2026-12-19 16:39:09,302 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlLocalStoraged.prl
+2026-12-19 16:39:09,306 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlLS.prl
+2026-12-19 16:39:09,311 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlLSd.prl
+2026-12-19 16:39:09,316 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlMeta.prl
+2026-12-19 16:39:09,320 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlMetad.prl
+2026-12-19 16:39:09,324 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlModels.prl
+2026-12-19 16:39:09,329 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlModelsd.prl
+2026-12-19 16:39:09,333 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlNetwork.prl
+2026-12-19 16:39:09,338 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlNetworkd.prl
+2026-12-19 16:39:09,343 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlToolingSettings.prl
+2026-12-19 16:39:09,349 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlToolingSettingsd.prl
+2026-12-19 16:39:09,352 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlTypeRegistrar.prl
+2026-12-19 16:39:09,357 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlTypeRegistrard.prl
+2026-12-19 16:39:09,361 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlWorkerScript.prl
+2026-12-19 16:39:09,367 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlWorkerScriptd.prl
+2026-12-19 16:39:09,372 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlXmlListModel.prl
+2026-12-19 16:39:09,376 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QmlXmlListModeld.prl
+2026-12-19 16:39:09,381 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Quick.prl
+2026-12-19 16:39:09,386 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2.prl
+2026-12-19 16:39:09,390 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Basic.prl
+2026-12-19 16:39:09,394 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Basicd.prl
+2026-12-19 16:39:09,399 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2BasicStyleImpl.prl
+2026-12-19 16:39:09,403 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2BasicStyleImpld.prl
+2026-12-19 16:39:09,409 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2d.prl
+2026-12-19 16:39:09,413 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2FluentWinUI3StyleImpl.prl
+2026-12-19 16:39:09,416 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2FluentWinUI3StyleImpld.prl
+2026-12-19 16:39:09,422 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Fusion.prl
+2026-12-19 16:39:09,428 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Fusiond.prl
+2026-12-19 16:39:09,433 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2FusionStyleImpl.prl
+2026-12-19 16:39:09,438 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2FusionStyleImpld.prl
+2026-12-19 16:39:09,442 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Imagine.prl
+2026-12-19 16:39:09,447 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Imagined.prl
+2026-12-19 16:39:09,452 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2ImagineStyleImpl.prl
+2026-12-19 16:39:09,457 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2ImagineStyleImpld.prl
+2026-12-19 16:39:09,461 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Impl.prl
+2026-12-19 16:39:09,465 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Impld.prl
+2026-12-19 16:39:09,470 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Material.prl
+2026-12-19 16:39:09,475 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Materiald.prl
+2026-12-19 16:39:09,480 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2MaterialStyleImpl.prl
+2026-12-19 16:39:09,484 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2MaterialStyleImpld.prl
+2026-12-19 16:39:09,488 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Universal.prl
+2026-12-19 16:39:09,494 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2Universald.prl
+2026-12-19 16:39:09,500 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2UniversalStyleImpl.prl
+2026-12-19 16:39:09,504 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2UniversalStyleImpld.prl
+2026-12-19 16:39:09,508 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2WindowsStyleImpl.prl
+2026-12-19 16:39:09,514 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControls2WindowsStyleImpld.prl
+2026-12-19 16:39:09,518 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControlsTestUtils.prl
+2026-12-19 16:39:09,523 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickControlsTestUtilsd.prl
+2026-12-19 16:39:09,529 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Quickd.prl
+2026-12-19 16:39:09,532 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickDialogs2.prl
+2026-12-19 16:39:09,537 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickDialogs2d.prl
+2026-12-19 16:39:09,542 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickDialogs2QuickImpl.prl
+2026-12-19 16:39:09,546 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickDialogs2QuickImpld.prl
+2026-12-19 16:39:09,552 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickDialogs2Utils.prl
+2026-12-19 16:39:09,556 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickDialogs2Utilsd.prl
+2026-12-19 16:39:09,561 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickEffects.prl
+2026-12-19 16:39:09,566 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickEffectsd.prl
+2026-12-19 16:39:09,572 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickLayouts.prl
+2026-12-19 16:39:09,577 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickLayoutsd.prl
+2026-12-19 16:39:09,581 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickParticles.prl
+2026-12-19 16:39:09,586 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickParticlesd.prl
+2026-12-19 16:39:09,591 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickShapes.prl
+2026-12-19 16:39:09,596 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickShapesd.prl
+2026-12-19 16:39:09,601 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickTemplates2.prl
+2026-12-19 16:39:09,606 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickTemplates2d.prl
+2026-12-19 16:39:09,612 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickTest.prl
+2026-12-19 16:39:09,617 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickTestd.prl
+2026-12-19 16:39:09,622 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickTestUtils.prl
+2026-12-19 16:39:09,628 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickTestUtilsd.prl
+2026-12-19 16:39:09,633 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickVectorImage.prl
+2026-12-19 16:39:09,639 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickVectorImaged.prl
+2026-12-19 16:39:09,643 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickVectorImageGenerator.prl
+2026-12-19 16:39:09,650 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickVectorImageGeneratord.prl
+2026-12-19 16:39:09,655 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickWidgets.prl
+2026-12-19 16:39:09,660 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6QuickWidgetsd.prl
+2026-12-19 16:39:09,666 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Sql.prl
+2026-12-19 16:39:09,671 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Sqld.prl
+2026-12-19 16:39:09,675 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Svg.prl
+2026-12-19 16:39:09,680 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Svgd.prl
+2026-12-19 16:39:09,686 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6SvgWidgets.prl
+2026-12-19 16:39:09,689 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6SvgWidgetsd.prl
+2026-12-19 16:39:09,694 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Test.prl
+2026-12-19 16:39:09,699 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Testd.prl
+2026-12-19 16:39:09,704 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6UiTools.prl
+2026-12-19 16:39:09,709 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6UiToolsd.prl
+2026-12-19 16:39:09,713 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Widgets.prl
+2026-12-19 16:39:09,718 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Widgetsd.prl
+2026-12-19 16:39:09,722 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Xml.prl
+2026-12-19 16:39:09,727 - aqt.updater - INFO - updater 118764 Patching C:\Qt\6.8.3\msvc2022_64\lib\Qt6Xmld.prl
+2026-12-19 16:39:09,734 - aqt.main - INFO - installer 118764 Finished installation
+2026-12-19 16:39:09,734 - aqt.main - INFO - installer 118764 Time elapsed: 45.48228970 second

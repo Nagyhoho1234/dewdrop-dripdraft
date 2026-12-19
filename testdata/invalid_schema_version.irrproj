@@ -1,0 +1,346 @@
+{
+  "auto_backup": {
+    "backup_directory": "",
+    "enabled": true,
+    "interval_minutes": 10,
+    "retention_days": 7
+  },
+  "catalog": {
+    "controllers": [],
+    "couplers": [],
+    "crosses": [],
+    "elbows": [],
+    "lateral_take_offs": [],
+    "lights": [],
+    "miscellaneous": [],
+    "nozzles": [],
+    "other_electrics": [],
+    "other_hydraulics": [],
+    "outlet_connectors": [],
+    "outlets": [],
+    "pipe_fitting_matches": [],
+    "pipes": [],
+    "pumps": [],
+    "supplier_multipliers": [],
+    "tees": [],
+    "unknown_items": [],
+    "valves": [],
+    "wires": [],
+    "working_catalog_path": "",
+    "working_catalog_timestamp_iso": ""
+  },
+  "current_layer_overrides": {
+    "drawing": null,
+    "electrical": null,
+    "elevation": null,
+    "hydraulic": null
+  },
+  "design_parameters": {
+    "autohead_max_spacing_pct": 60.0,
+    "autohead_min_spacing_pct": 40.0,
+    "contour_simplification_tolerance_m": 0.5,
+    "default_pricing_type": "wholesale",
+    "dem_grid_size_m": 0.0,
+    "mainline_analysis_factor": 0.001,
+    "max_contours_for_interpolation": 20,
+    "max_mainline_pipe_velocity_ms": 1.5,
+    "max_velocity_iterations": 20,
+    "max_zone_pipe_velocity_ms": 1.5,
+    "retail_discount_pct": 0.0,
+    "wholesale_margin_pct": 0.0
+  },
+  "entities": [],
+  "last_design_diagnostics": [],
+  "layer_groups": [],
+  "layers": [
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "ANNOTATIONS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "TEMPORARY",
+      "print": false,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "TEXT",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "DRAWING_SYMBOLS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "DRAWING",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "ELEVATIONS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "OUTLETS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "CONTROL_VALVES",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "PIPES",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "SPRAYLINES",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "JUNCTIONS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "IRRIGATION_AREAS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "MISC_HYDRAULIC",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "ELECTRICAL",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "OUTLET_WETTED_RADII",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "PLOT_TEMPLATE",
+      "print": true,
+      "show": true
+    }
+  ],
+  "metadata": {
+    "client": {
+      "address": "",
+      "contact": "",
+      "fax": "",
+      "name": "",
+      "phone": ""
+    },
+    "company": {
+      "address": "",
+      "branch": "",
+      "fax": "",
+      "name": "",
+      "phone": ""
+    },
+    "design_details": {
+      "description": "",
+      "design_date_iso": "",
+      "designer": "",
+      "job_address": "",
+      "notes": "",
+      "quote_number": "",
+      "title": ""
+    },
+    "design_size": "medium",
+    "project_name": "Unsupported Schema"
+  },
+  "next_entity_uid": 1,
+  "saved_views": [],
+  "schema_version": 99,
+  "units": {
+    "area": "m2",
+    "diameter": "mm",
+    "distance": "m",
+    "flow": "L/min",
+    "imported_cad_base": "m",
+    "paper": "mm",
+    "precipitation": "mm/h",
+    "preset": "metric",
+    "pressure": "m",
+    "status_bar_precision": 2,
+    "velocity": "m/s",
+    "volume": "m3"
+  },
+  "workspace": {
+    "base_database_symbol_size_m": 0.5,
+    "create_wetted_radii": true,
+    "default_pipe_line_width": 1.0,
+    "display_grid_points": false,
+    "grid_origin": {
+      "x": 0.0,
+      "y": 0.0
+    },
+    "grid_spacing_x": 1.0,
+    "grid_spacing_y": 1.0,
+    "max_snap_tolerance_m": 2.0,
+    "min_snap_tolerance_m": 0.05,
+    "ortho_angle_deg": 0.0,
+    "snap_tolerance_paper_mm": 2.0,
+    "user_origin": {
+      "x": 0.0,
+      "y": 0.0
+    },
+    "user_origin_enabled": false
+  }
+}

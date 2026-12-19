@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="ddBg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#17382E" />
+      <stop offset="55%" stop-color="#112829" />
+      <stop offset="100%" stop-color="#0B1B22" />
+    </linearGradient>
+    <linearGradient id="ddRim" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4FD1A5" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#38A8C9" stop-opacity="0.35" />
+    </linearGradient>
+    <linearGradient id="ddLeaf" x1="14" y1="30" x2="50" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3AD28B" />
+      <stop offset="100%" stop-color="#178257" />
+    </linearGradient>
+    <linearGradient id="ddLeafRight" x1="32" y1="34" x2="51" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2BB576" />
+      <stop offset="100%" stop-color="#136A4A" />
+    </linearGradient>
+    <linearGradient id="ddDrop" x1="32" y1="9" x2="32" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B0F3FF" />
+      <stop offset="48%" stop-color="#4CC9EA" />
+      <stop offset="100%" stop-color="#167FA8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded dark forest-slate CAD tile -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#ddBg)" />
+  <rect x="3" y="3" width="58" height="58" rx="13" stroke="url(#ddRim)" stroke-width="1.5" />
+
+  <!-- Subtle drafting grid -->
+  <path d="M18 10v44M32 10v44M46 10v44M10 18h44M10 32h44M10 46h44"
+        stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1" />
+
+  <!-- Agricultural crop leaf / terraced furrow cradle -->
+  <path d="M13 38.5c5.8-8.2 14.5-6.6 19 3.1-7.4 1.6-14.2-.1-19-3.1z"
+        fill="url(#ddLeaf)" />
+  <path d="M51 38.5c-5.8-8.2-14.5-6.6-19 3.1 7.4 1.6 14.2-.1 19-3.1z"
+        fill="url(#ddLeafRight)" />
+  <!-- Delicate leaf center veins -->
+  <path d="M16.5 38.1c4.6-1.4 9.6-.4 14.3 2.5" stroke="#B7F7D8" stroke-opacity="0.55"
+        stroke-width="1.1" stroke-linecap="round" />
+  <path d="M47.5 38.1c-4.6-1.4-9.6-.4-14.3 2.5" stroke="#96E8C4" stroke-opacity="0.45"
+        stroke-width="1.1" stroke-linecap="round" />
+
+  <!-- Luminous central dewdrop -->
+  <path d="M32 9.5c0 0-9.2 9.6-9.2 15.6a9.2 9.2 0 0 0 18.4 0C41.2 19.1 32 9.5 32 9.5z"
+        fill="url(#ddDrop)" />
+  <!-- Specular highlight & soft rim -->
+  <path d="M27.3 25.4a4.9 4.9 0 0 0 4.4 4.1" stroke="#EEFBFF" stroke-opacity="0.82"
+        stroke-width="1.8" stroke-linecap="round" />
+  <path d="M28.6 19.2c-1.1 1.6-1.8 3.2-2.0 4.6" stroke="#FFFFFF" stroke-opacity="0.55"
+        stroke-width="1.2" stroke-linecap="round" />
+  <!-- Secondary micro-droplet -->
+  <circle cx="43.5" cy="17.5" r="2.2" fill="#82E3FA" fill-opacity="0.88" />
+  <circle cx="42.9" cy="16.9" r="0.7" fill="#FFFFFF" fill-opacity="0.85" />
+
+  <!-- CAD drip lateral & emitter schematic -->
+  <path d="M14 49.5h36" stroke="#DCE7E4" stroke-opacity="0.88" stroke-width="2.6" stroke-linecap="round" />
+  <path d="M32 42v7.5" stroke="#5ED1EE" stroke-width="2.2" stroke-linecap="round" />
+
+  <!-- 3 precision emitter nodes -->
+  <circle cx="16.5" cy="49.5" r="3.4" fill="#0F2429" stroke="#DCE7E4" stroke-width="2" />
+  <circle cx="32" cy="49.5" r="4" fill="#46C7E8" stroke="#0F2429" stroke-width="1.8" />
+  <circle cx="47.5" cy="49.5" r="3.4" fill="#0F2429" stroke="#46C7E8" stroke-width="2" />
+</svg>

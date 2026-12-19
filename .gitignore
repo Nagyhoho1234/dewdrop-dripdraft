@@ -1,0 +1,10 @@
+# build trees
+/build/
+/build_*/
+/build-*/
+/out/
+# local tool state
+/.claude/
+/.vs/
+*.user
+compile_commands.json

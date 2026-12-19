@@ -1,0 +1,29 @@
+# Milestone 13 — Integral-Emitter Driplines / Tapes Matrix (`REQ-DOM-050`, `REQ-CALC-010`)
+
+- **Scope:** Strictly `REQ-DOM-050` (catalog/entity schema & validation) and `REQ-CALC-010` (emitter-by-emitter variable-flow lateral hydraulics, regulation, `DES 499`, `DES 557`). **Explicitly out of scope:** irrigation/tape blocks, center pivots, and advanced flushing manifolds.
+- **Reference Sources:**
+  - `FQHelp` §2.4.11 (`lines 4160–4240`), §3.8.2 & Fig 3-8 (`lines 8578–8730`, `page_0200_fig_01.png` — Eurodrip `1.7 L/h @ 0.4 m`), `DES 499` (`line 27403`), `DES 557` (`line 27471`).
+  - `IRRICAD_Standalone_Tutorials` §1.2.1 (`lines 1900–2040`, Fig 4-28 `page_0040_fig_01.png` — multi-lateral tape zone, `Outlet Variation % = (Max − Min)/Max × 100 = 9.28%`).
+
+## OpenCADIrrigation Evaluation (MIT)
+Evaluated **`videjunior/opencadirrigation`** (MIT License, TypeScript/JS web application at `https://github.com/videjunior/opencadirrigation`). Its hydraulic architecture is a browser-side TypeScript engine built around LP sizing, orchard drip rings, and flushing networks rather than `FQHelp`'s discrete single-entity `Iteration` tape model (`K`, `n`, `Kd`, `spacing`, `Nominal SDR`, `Regulated` submain differential, `DES 499`, `DES 557`). **Decision:** Implement a clean, pure C++20 emitter-by-emitter variable-flow lateral solver directly in `irrigation_core` with zero JS/web dependencies and exact `FQHelp` §2.4.11 / §3.8.2 field parity.
+
+## Requirements-to-Tests Matrix
+
+| Requirement | Description | Core / UI Files | Automated Tests |
+|---|---|---|---|
+| `REQ-DOM-050` (Catalog) | `CatalogGroup::Tapes` (`Usage = L` or blank, NO tape assemblies, Fig 3-8 fields: `COV`, `Nominal`/`Actual Dia`, `Roughness`, `Allowable`/`Default Inlet`/`Min`/`Max P`, `Tol % Above/Below`, `Nominal SDR = (100/spacing)*q`, `Iteration` `K, n, Kd ∈ [0,2], spacing`, legacy fields, `price_basis`) | `catalog.hpp`, `catalog_sqlite.cpp`, `catalog_manager.cpp`, `validator.cpp` | `test_tapes_m13.cpp`, `AC-M13-01` |
+| `REQ-DOM-050` (Entity & Persistence) | `EntityType::Tape` (`TapeEntity` polyline ≥ 2 pts, `startNodeId`, `inletPressureM`, `regulated`, `submainMinPressureM`, `useIterationMethod`, `hydraulicResult`), deterministic JSON `.irrproj` & SQLite `.irrcat` round-trip | `entities.hpp`, `persistence.cpp`, `catalog_sqlite.cpp` | `test_tapes_m13.cpp`, `AC-M13-01`, `AC-M13-06` |
+| `REQ-DOM-050` (Validation & `DES 499`) | Reject tape assemblies; reject `Kd ∉ [0, 2]`, `spacing <= 0`, `actualDia <= 0`; reject direct connection to `ControlValveEntity` (`DES 499`); warn on mid-tape junctions / telescoping | `validator.cpp`, `hydraulic_engine.cpp` | `test_tapes_m13.cpp`, `AC-M13-05` |
+| `REQ-CALC-010` (Emitter-by-Emitter Solver) | Variable-flow lateral `Iteration` solver (`q_i = K H_i^n`, Hazen-Williams friction + emitter barb minor loss `Kd v²/(2g)` + 3D elevation `dz`), monotone bisection on tail pressure; `DES 557` non-convergence sets flow = 0 and warns | `hydraulics_models.hpp/.cpp`, `hydraulic_engine.cpp` | `test_tapes_m13.cpp`, `AC-M13-02`, `AC-M13-03`, `AC-M13-05` |
+| `REQ-CALC-010` (Zone Coupling & Regulation) | Unregulated tapes take actual submain pressure; regulated tapes maintain `inletPressureM` when submain `≥ inletPressureM + submainMinPressureM` (warn otherwise); inlet tolerance warning; zone `Outlet Variation % = (Max − Min)/Max × 100` includes tape emitter envelope | `hydraulic_engine.cpp` | `AC-M13-03`, `AC-M13-04` |
+| BOM, Labels, Reports, CAD & Repair | Pipe/tape length & roll takeoff in BOM, plan labels (`#LENGTH#`, `#DESC#`, `#HY_FLOW#`, `#HY_PRESS#`, `#HY_MIN_P#`, `#HY_MAX_P#`, `#ROLLS#`), `ZoneFlow` Nominal SDR, DXF/DWG/MIF polyline export, bounds/repair/compress | `bom_costing.cpp`, `labeling.cpp`, `hydraulic_reports.cpp`, `cad_import_export.cpp`, `project_maintenance.cpp` | `AC-M13-06` |
+| UI & Undo/Redo | `TapeDialog`, `Hydraulic -> Tape (Dripline)...`, `PlanViewportWidget::placeTape()` with full `applyMutation` Undo/Redo and polyline rendering | `hydraulic_dialogs.hpp/.cpp`, `plan_viewport_widget.hpp/.cpp`, `main_window.cpp` | `test_ui_interactive.cpp` |
+
+## Acceptance Cases (`AC-M13-01` – `AC-M13-06`)
+- **`AC-M13-01` — Eurodrip Catalog & Persistence:** Seed `tape_eurodrip_16` (`16/13.8 mm`, `C = 140`, `K = 0.469`, `n = 0.56`, `Kd = 0.5`, `spacing = 0.4 m`, `defaultInlet = 10 m`, `min = 5 m`, `max = 45 m`, `±10%`, `SDR = 425 L/h/100m`). Verify SQLite `.irrcat` & JSON `.irrproj` round-trip and `computeTapeNominalSdrLphPer100m(1.7, 0.4) == 425.0`.
+- **`AC-M13-02` — Bent Polyline Lateral & Barb Loss:** 3-vertex bent tape lateral (`30 m` + `20 m` = `50 m`, `125` emitters) solves cleanly; increasing `Kd` from `0.0` to `2.0` strictly increases friction+barb drop and decreases tail pressure & total flow.
+- **`AC-M13-03` — Multi-Lateral Unregulated Zone (Tutorial §1.2.1 Style):** Multiple parallel Eurodrip laterals connected to a submain downstream of a Control Valve (`Zone 1`); `hydraulic_engine` aggregates exact lateral flows (NOT discrete dummy outlets), populates `TapeHydraulicResult` on every lateral, sizes the submain, and computes zone `actualVariationPct = (Max − Min) / Max × 100`.
+- **`AC-M13-04` — Regulated Tape & Submain Differential:** Regulated tape (`inletPressureM = 10.0 m`, `submainMinPressureM = 3.0 m`) regulates inlet to `10.0 m` when submain `≥ 13.0 m` and emits a regulation warning when submain `< 13.0 m`.
+- **`AC-M13-05` — Guardrails (`DES 499`, `DES 557`, No Tape Assemblies, No Mid-Tape Junctions):** Direct CV->Tape connection blocked with `DES 499`; tape assembly rejected; `Kd = 2.5` rejected; extreme excessive length / `maxIterations = 1` triggers `DES 557` (`converged = false`, `totalFlowLs = 0.0`).
+- **`AC-M13-06` — BOM, Labels, Reports & Save/Load:** Verify BOM includes tape length & cost, plan labels resolve `#LENGTH#`/`#HY_FLOW#`/`#DESC#`, `ZoneFlow` / `DesignSummary` succeed, and `.irrproj` save/load preserves `TapeEntity` + `TapeHydraulicResult`.

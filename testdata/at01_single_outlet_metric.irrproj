@@ -1,0 +1,759 @@
+{
+  "auto_backup": {
+    "backup_directory": "",
+    "enabled": true,
+    "interval_minutes": 10,
+    "retention_days": 7
+  },
+  "catalog": {
+    "controllers": [],
+    "couplers": [],
+    "crosses": [],
+    "elbows": [],
+    "lateral_take_offs": [],
+    "lights": [],
+    "miscellaneous": [],
+    "nozzles": [
+      {
+        "arc_deg": 360.0,
+        "base": {
+          "assembly_members": [],
+          "description": "16/9 Nozzle",
+          "id": "nozzle_16_9",
+          "is_assembly": false,
+          "label": "nozzle_16_9",
+          "retail_price": 2.0,
+          "sort_order": 10,
+          "supplier_code": "REFN",
+          "usage_code": "Y",
+          "visual": {
+            "plotting_color": {
+              "a": 255,
+              "b": 0,
+              "g": 0,
+              "r": 0
+            },
+            "plotting_line_type": 1,
+            "plotting_symbol": "",
+            "symbol_size": 5,
+            "use_symbol_colors": false
+          },
+          "warehouse_code": "WH-N169",
+          "wholesale_cost": 1.25
+        },
+        "cov": 0.05,
+        "flow_constant": 50.0,
+        "flow_index": 0.5,
+        "max_pressure_m": 35.0,
+        "min_pressure_m": 15.0,
+        "radius_eq_a": 1.5,
+        "radius_eq_b": 0.35
+      }
+    ],
+    "other_electrics": [],
+    "other_hydraulics": [],
+    "outlet_connectors": [],
+    "outlets": [
+      {
+        "arc_type": "fixed",
+        "base": {
+          "assembly_members": [],
+          "description": "Lawn Pop-Up Sprinkler",
+          "id": "outlet_lawn_popup",
+          "is_assembly": false,
+          "label": "outlet_lawn_popup",
+          "retail_price": 10.5,
+          "sort_order": 10,
+          "supplier_code": "REFN",
+          "usage_code": "Y",
+          "visual": {
+            "plotting_color": {
+              "a": 255,
+              "b": 255,
+              "g": 128,
+              "r": 0
+            },
+            "plotting_line_type": 1,
+            "plotting_symbol": "POPUP",
+            "symbol_size": 5,
+            "use_symbol_colors": false
+          },
+          "warehouse_code": "WH-OLP",
+          "wholesale_cost": 6.5
+        },
+        "default_arc_deg": 360.0,
+        "default_flow_lh": 0.0,
+        "default_nozzle_id": "nozzle_16_9",
+        "default_pressure_m": 20.0,
+        "flow_tolerance_above_pct": 3.8,
+        "flow_tolerance_below_pct": 3.8,
+        "inlet": {
+          "connection_type": "T",
+          "gender": "female",
+          "matching_code": "THD",
+          "nominal_diameter_mm": 15.0
+        },
+        "linked_nozzle_ids": [
+          "nozzle_16_9"
+        ],
+        "pressure_tolerance_above_pct": 7.7444,
+        "pressure_tolerance_below_pct": 7.4556
+      }
+    ],
+    "pipe_fitting_matches": [
+      {
+        "connection_type": "S",
+        "extra_allowance_pct": 5.0,
+        "fitting_type": "PVC",
+        "gender": "male",
+        "max_angle_deg": 5.0,
+        "pipe_type": "PVC",
+        "roll_length_m": 6.0,
+        "rounding_m": 0.5
+      }
+    ],
+    "pipes": [
+      {
+        "actual_diameter_mm": 21.4,
+        "allowable_pressure_m": 120.0,
+        "base": {
+          "assembly_members": [],
+          "description": "PVC Mainline 20mm (3/4in)",
+          "id": "pipe_pvc_m_20",
+          "is_assembly": false,
+          "label": "pipe_pvc_m_20",
+          "retail_price": 2.1,
+          "sort_order": 10,
+          "supplier_code": "REFP",
+          "usage_code": "M",
+          "visual": {
+            "plotting_color": {
+              "a": 255,
+              "b": 200,
+              "g": 0,
+              "r": 0
+            },
+            "plotting_line_type": 1,
+            "plotting_symbol": "",
+            "symbol_size": 5,
+            "use_symbol_colors": false
+          },
+          "warehouse_code": "WH-pipe_pvc_m_20",
+          "wholesale_cost": 1.5
+        },
+        "nominal_diameter_mm": 20.0,
+        "pipe_type": "PVC",
+        "roughness_c": 145.0
+      },
+      {
+        "actual_diameter_mm": 26.6,
+        "allowable_pressure_m": 120.0,
+        "base": {
+          "assembly_members": [],
+          "description": "PVC Mainline 25mm (1in)",
+          "id": "pipe_pvc_m_25",
+          "is_assembly": false,
+          "label": "pipe_pvc_m_25",
+          "retail_price": 2.94,
+          "sort_order": 20,
+          "supplier_code": "REFP",
+          "usage_code": "M",
+          "visual": {
+            "plotting_color": {
+              "a": 255,
+              "b": 220,
+              "g": 80,
+              "r": 0
+            },
+            "plotting_line_type": 1,
+            "plotting_symbol": "",
+            "symbol_size": 5,
+            "use_symbol_colors": false
+          },
+          "warehouse_code": "WH-pipe_pvc_m_25",
+          "wholesale_cost": 2.1
+        },
+        "nominal_diameter_mm": 25.0,
+        "pipe_type": "PVC",
+        "roughness_c": 145.0
+      },
+      {
+        "actual_diameter_mm": 15.8,
+        "allowable_pressure_m": 100.0,
+        "base": {
+          "assembly_members": [],
+          "description": "PVC Zone 15mm (1/2in)",
+          "id": "pipe_pvc_z_15",
+          "is_assembly": false,
+          "label": "pipe_pvc_z_15",
+          "retail_price": 1.26,
+          "sort_order": 110,
+          "supplier_code": "REFP",
+          "usage_code": "Z",
+          "visual": {
+            "plotting_color": {
+              "a": 255,
+              "b": 0,
+              "g": 150,
+              "r": 0
+            },
+            "plotting_line_type": 1,
+            "plotting_symbol": "",
+            "symbol_size": 5,
+            "use_symbol_colors": false
+          },
+          "warehouse_code": "WH-pipe_pvc_z_15",
+          "wholesale_cost": 0.9
+        },
+        "nominal_diameter_mm": 15.0,
+        "pipe_type": "PVC",
+        "roughness_c": 142.0
+      },
+      {
+        "actual_diameter_mm": 21.4,
+        "allowable_pressure_m": 100.0,
+        "base": {
+          "assembly_members": [],
+          "description": "PVC Zone 20mm (3/4in)",
+          "id": "pipe_pvc_z_20",
+          "is_assembly": false,
+          "label": "pipe_pvc_z_20",
+          "retail_price": 1.82,
+          "sort_order": 120,
+          "supplier_code": "REFP",
+          "usage_code": "Z",
+          "visual": {
+            "plotting_color": {
+              "a": 255,
+              "b": 60,
+              "g": 180,
+              "r": 0
+            },
+            "plotting_line_type": 1,
+            "plotting_symbol": "",
+            "symbol_size": 5,
+            "use_symbol_colors": false
+          },
+          "warehouse_code": "WH-pipe_pvc_z_20",
+          "wholesale_cost": 1.3
+        },
+        "nominal_diameter_mm": 20.0,
+        "pipe_type": "PVC",
+        "roughness_c": 145.0
+      }
+    ],
+    "pumps": [],
+    "supplier_multipliers": [
+      {
+        "base_price": "wholesale",
+        "description": "Reference Pipe Supplier",
+        "multiplier_a": 1.0,
+        "multiplier_b": 1.0,
+        "multiplier_b_enabled": false,
+        "multiplier_c": 1.0,
+        "multiplier_c_enabled": false,
+        "multiplier_d": 1.0,
+        "multiplier_d_enabled": false,
+        "supplier_code": "REFP"
+      },
+      {
+        "base_price": "wholesale",
+        "description": "Reference Valve Supplier",
+        "multiplier_a": 1.0,
+        "multiplier_b": 1.0,
+        "multiplier_b_enabled": false,
+        "multiplier_c": 1.0,
+        "multiplier_c_enabled": false,
+        "multiplier_d": 1.0,
+        "multiplier_d_enabled": false,
+        "supplier_code": "REFV"
+      },
+      {
+        "base_price": "wholesale",
+        "description": "Reference Sprinkler Supplier",
+        "multiplier_a": 1.0,
+        "multiplier_b": 1.0,
+        "multiplier_b_enabled": false,
+        "multiplier_c": 1.0,
+        "multiplier_c_enabled": false,
+        "multiplier_d": 1.0,
+        "multiplier_d_enabled": false,
+        "supplier_code": "REFN"
+      },
+      {
+        "base_price": "wholesale",
+        "description": "Reference Fittings Supplier",
+        "multiplier_a": 1.0,
+        "multiplier_b": 1.0,
+        "multiplier_b_enabled": false,
+        "multiplier_c": 1.0,
+        "multiplier_c_enabled": false,
+        "multiplier_d": 1.0,
+        "multiplier_d_enabled": false,
+        "supplier_code": "REFF"
+      }
+    ],
+    "tees": [],
+    "unknown_items": [],
+    "valves": [
+      {
+        "base": {
+          "assembly_members": [],
+          "description": "3/4in (20mm) Electric Valve",
+          "id": "valve_20mm",
+          "is_assembly": false,
+          "label": "valve_20mm",
+          "retail_price": 36.0,
+          "sort_order": 10,
+          "supplier_code": "REFV",
+          "usage_code": "Y",
+          "visual": {
+            "plotting_color": {
+              "a": 255,
+              "b": 0,
+              "g": 0,
+              "r": 255
+            },
+            "plotting_line_type": 1,
+            "plotting_symbol": "VALVE",
+            "symbol_size": 5,
+            "use_symbol_colors": false
+          },
+          "warehouse_code": "WH-V20",
+          "wholesale_cost": 24.0
+        },
+        "headloss_constant": 0.45,
+        "headloss_index": 1.9,
+        "headloss_intercept": 0.05,
+        "inlet": {
+          "connection_type": "T",
+          "gender": "female",
+          "matching_code": "THD",
+          "nominal_diameter_mm": 20.0
+        },
+        "max_flow_m3h": 5.0,
+        "min_flow_m3h": 0.1,
+        "outlet": {
+          "connection_type": "T",
+          "gender": "female",
+          "matching_code": "THD",
+          "nominal_diameter_mm": 20.0
+        }
+      }
+    ],
+    "wires": [],
+    "working_catalog_path": "reference_test_catalog.irrcat",
+    "working_catalog_timestamp_iso": "2026-01-01T00:00:00Z"
+  },
+  "current_layer_overrides": {
+    "drawing": null,
+    "electrical": null,
+    "elevation": null,
+    "hydraulic": null
+  },
+  "design_parameters": {
+    "autohead_max_spacing_pct": 60.0,
+    "autohead_min_spacing_pct": 40.0,
+    "contour_simplification_tolerance_m": 0.5,
+    "default_pricing_type": "wholesale",
+    "dem_grid_size_m": 0.0,
+    "mainline_analysis_factor": 0.001,
+    "max_contours_for_interpolation": 20,
+    "max_mainline_pipe_velocity_ms": 1.5,
+    "max_velocity_iterations": 20,
+    "max_zone_pipe_velocity_ms": 1.5,
+    "retail_discount_pct": 0.0,
+    "wholesale_margin_pct": 0.0
+  },
+  "entities": [
+    {
+      "color": {
+        "a": 255,
+        "b": 255,
+        "g": 0,
+        "r": 0
+      },
+      "head_m": 30.0,
+      "layer": "MISC_HYDRAULIC",
+      "max_flow_ls": 0.666667,
+      "name": "Water Supply",
+      "orientation_deg": 0.0,
+      "position": {
+        "x": 0.0,
+        "y": 0.0
+      },
+      "static_head_m": 30.0,
+      "symbol_name": "WATER_SUPPLY",
+      "symbol_size": 5,
+      "type": "water_supply",
+      "uid": 1,
+      "user_attributes": ""
+    },
+    {
+      "catalog_valve_id": "valve_20mm",
+      "downstream_pipe_type": "Z",
+      "layer": "CONTROL_VALVES",
+      "orientation_deg": 0.0,
+      "position": {
+        "x": 15.0,
+        "y": 0.0
+      },
+      "run_time": {
+        "hours": 1,
+        "minutes": 0
+      },
+      "selected_fittings": [],
+      "type": "control_valve",
+      "uid": 2,
+      "user_attributes": "",
+      "zone_name": "Zone no. 1"
+    },
+    {
+      "arc_deg": 360.0,
+      "catalog_outlet_id": "outlet_lawn_popup",
+      "demand_point_symbol": "",
+      "flow_lh": 223.606798,
+      "intensity_mmh": 0.0,
+      "layer": "OUTLETS",
+      "linked_nozzle_id": "nozzle_16_9",
+      "orientation_deg": 0.0,
+      "position": {
+        "x": 30.0,
+        "y": 0.0
+      },
+      "radius_m": 8.0,
+      "riser_id": "",
+      "selected_fittings": [],
+      "target_pressure_m": 20.0,
+      "type": "outlet",
+      "uid": 3,
+      "user_attributes": "",
+      "wetted_radius": {
+        "included_angle_deg": 360.0,
+        "radius_m": 8.0,
+        "start_angle_deg": 0.0
+      }
+    },
+    {
+      "catalog_pipe_id": "",
+      "computer_sized": true,
+      "end_node_id": 2,
+      "hydraulic_result": null,
+      "layer": "PIPES",
+      "line_width": 1.0,
+      "network_role": "mainline",
+      "permanent_junctions": false,
+      "start_node_id": 1,
+      "type": "pipe",
+      "uid": 4,
+      "user_attributes": ""
+    },
+    {
+      "catalog_pipe_id": "",
+      "computer_sized": true,
+      "end_node_id": 3,
+      "hydraulic_result": null,
+      "layer": "PIPES",
+      "line_width": 1.0,
+      "network_role": "zone",
+      "permanent_junctions": false,
+      "start_node_id": 2,
+      "type": "pipe",
+      "uid": 5,
+      "user_attributes": ""
+    }
+  ],
+  "last_design_diagnostics": [],
+  "layer_groups": [],
+  "layers": [
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "ANNOTATIONS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "TEMPORARY",
+      "print": false,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "TEXT",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "DRAWING_SYMBOLS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "DRAWING",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "ELEVATIONS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "OUTLETS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "CONTROL_VALVES",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "PIPES",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "SPRAYLINES",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "JUNCTIONS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "IRRIGATION_AREAS",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "MISC_HYDRAULIC",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "ELECTRICAL",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "OUTLET_WETTED_RADII",
+      "print": true,
+      "show": true
+    },
+    {
+      "color": {
+        "a": 255,
+        "b": 0,
+        "g": 0,
+        "r": 0
+      },
+      "is_built_in": true,
+      "line_type": 1,
+      "line_width": 1.0,
+      "name": "PLOT_TEMPLATE",
+      "print": true,
+      "show": true
+    }
+  ],
+  "metadata": {
+    "client": {
+      "address": "",
+      "contact": "",
+      "fax": "",
+      "name": "",
+      "phone": ""
+    },
+    "company": {
+      "address": "",
+      "branch": "",
+      "fax": "",
+      "name": "",
+      "phone": ""
+    },
+    "design_details": {
+      "description": "",
+      "design_date_iso": "",
+      "designer": "",
+      "job_address": "",
+      "notes": "",
+      "quote_number": "",
+      "title": "AT-01: Very Basic Single-Outlet System"
+    },
+    "design_size": "medium",
+    "project_name": "AT-01 Single Outlet (Metric)"
+  },
+  "next_entity_uid": 6,
+  "saved_views": [],
+  "schema_version": 1,
+  "units": {
+    "area": "m2",
+    "diameter": "mm",
+    "distance": "m",
+    "flow": "L/min",
+    "imported_cad_base": "m",
+    "paper": "mm",
+    "precipitation": "mm/h",
+    "preset": "metric",
+    "pressure": "m",
+    "status_bar_precision": 2,
+    "velocity": "m/s",
+    "volume": "m3"
+  },
+  "workspace": {
+    "base_database_symbol_size_m": 0.5,
+    "create_wetted_radii": true,
+    "default_pipe_line_width": 1.0,
+    "display_grid_points": false,
+    "grid_origin": {
+      "x": 0.0,
+      "y": 0.0
+    },
+    "grid_spacing_x": 1.0,
+    "grid_spacing_y": 1.0,
+    "max_snap_tolerance_m": 2.0,
+    "min_snap_tolerance_m": 0.05,
+    "ortho_angle_deg": 0.0,
+    "snap_tolerance_paper_mm": 2.0,
+    "user_origin": {
+      "x": 0.0,
+      "y": 0.0
+    },
+    "user_origin_enabled": false
+  }
+}

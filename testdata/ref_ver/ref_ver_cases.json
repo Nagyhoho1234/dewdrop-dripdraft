@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "description": "Verification cases for REF-VER-01 through REF-VER-06 and the Outlet Variation (%) formula discrepancy. Items without original reference software outputs remain strictly NOT_VERIFIED.",
+  "cases": [
+    {
+      "id": "REF-VER-01",
+      "decision": "DEC-02",
+      "status": "NOT_VERIFIED",
+      "hypothesis": "Standard SI Hazen-Williams h_f = 10.674 * L_3D * |Q|^1.852 * C^-1.852 * d^-4.8704 with Q in m^3/s, L_3D and d in m, C > 0.",
+      "tolerance": {
+        "relative": 0.005,
+        "absolute_m": 0.001,
+        "rationale": "Allows +/-0.5% for classic SI constant variants (10.65 to 10.68) and 1 mm head rounding in reference reports."
+      },
+      "samples": [
+        { "kind": "minimal", "flow_m3s": 0.0005, "length_m": 10.0, "actual_diameter_mm": 25.0, "roughness_c": 140.0, "analytical_hf_m": 0.553176, "reference_output_m": null },
+        { "kind": "representative", "flow_m3s": 0.002, "length_m": 50.0, "actual_diameter_mm": 40.0, "roughness_c": 143.0, "analytical_hf_m": 3.512768, "reference_output_m": null },
+        { "kind": "boundary_zero_flow", "flow_m3s": 0.0, "length_m": 25.0, "actual_diameter_mm": 25.0, "roughness_c": 140.0, "analytical_hf_m": 0.0, "reference_output_m": null },
+        { "kind": "boundary_3d_slope", "dz_m": 6.0, "length_2d_m": 8.0, "expected_length_3d_m": 10.0, "reference_output_m": null }
+      ]
+    },
+    {
+      "id": "REF-VER-02",
+      "decision": "DEC-03",
+      "status": "NOT_VERIFIED",
+      "hypothesis": "Single-outlet precipitation intensity (mm/h) = flow_L_h / (pi * R^2 * (arc_deg / 360)).",
+      "tolerance": {
+        "relative": 0.005,
+        "absolute_mmh": 0.05,
+        "rationale": "Matches 0.1 mm/h report rounding plus minor pi truncation differences."
+      },
+      "samples": [
+        { "kind": "minimal_full_circle", "flow_lh": 1000.0, "radius_m": 5.0, "arc_deg": 360.0, "analytical_intensity_mmh": 12.732395, "reference_output_mmh": null },
+        { "kind": "representative_quarter", "flow_lh": 250.0, "radius_m": 5.0, "arc_deg": 90.0, "analytical_intensity_mmh": 12.732395, "reference_output_mmh": null },
+        { "kind": "boundary_zero_radius", "flow_lh": 250.0, "radius_m": 0.0, "arc_deg": 90.0, "analytical_intensity_mmh": 0.0, "reference_output_mmh": null }
+      ]
+    },
+    {
+      "id": "REF-VER-03",
+      "decision": "DEC-04",
+      "status": "NOT_VERIFIED",
+      "hypothesis": "Required downstream control valve pressure uses unweighted least squares H_req = (1/|U|) * sum(H_nom,i + dH_valve->i) over unregulated downstream outlets, excluding PRV-regulated branches.",
+      "tolerance": {
+        "absolute_m": 0.01,
+        "rationale": "Covers 0.01 m head reporting precision in design summaries."
+      },
+      "samples": [
+        { "kind": "minimal_single", "drops_m": [{ "nominal_m": 20.0, "drop_m": 2.5 }], "analytical_req_m": 22.5, "reference_output_m": null },
+        { "kind": "representative_three", "drops_m": [{ "nominal_m": 20.0, "drop_m": 1.0 }, { "nominal_m": 20.0, "drop_m": 2.0 }, { "nominal_m": 20.0, "drop_m": 3.0 }], "analytical_req_m": 22.0, "reference_output_m": null },
+        { "kind": "boundary_empty", "drops_m": [], "analytical_req_m": null, "reference_output_m": null },
+        { "kind": "mixed_with_prv_excluded", "note": "PRV-regulated branch excluded; unregulated mean only.", "drops_m": [{ "nominal_m": 20.0, "drop_m": 1.5 }, { "nominal_m": 25.0, "drop_m": 3.5 }], "analytical_req_m": 25.0, "reference_output_m": null }
+      ]
+    },
+    {
+      "id": "REF-VER-04",
+      "decision": "DEC-06",
+      "status": "PARTIAL_TABLE_VERIFIED_RUNTIME_NOT_VERIFIED",
+      "hypothesis": "Linearly interpolated smooth-pipe Hazen-Williams C from verbatim FQHelp Appendix C §6.4 15-row table (13 mm -> 137.2 .. 300 mm -> 150.0, clamped at ends).",
+      "tolerance": {
+        "absolute_c": 0.01,
+        "rationale": "Table entries are quoted to 0.1 C; 0.01 catches any table transcription error."
+      },
+      "table_15_rows": [
+        [13.0, 137.2], [16.0, 137.8], [19.0, 138.8], [25.0, 140.0], [32.0, 141.2],
+        [40.0, 143.0], [50.0, 144.4], [65.0, 146.0], [80.0, 147.2], [100.0, 148.0],
+        [125.0, 148.6], [155.0, 149.0], [190.0, 149.3], [225.0, 149.5], [300.0, 150.0]
+      ],
+      "samples": [
+        { "kind": "boundary_below_min", "diameter_mm": 10.0, "expected_c": 137.2 },
+        { "kind": "midpoint_interp", "diameter_mm": 22.0, "expected_c": 139.4 },
+        { "kind": "boundary_above_max", "diameter_mm": 400.0, "expected_c": 150.0 }
+      ],
+      "reference_riser_loss_output_m": null
+    },
+    {
+      "id": "REF-VER-05",
+      "decision": "DEC-07",
+      "status": "DEFAULTS_MATCH_DOCUMENTED_SCREENSHOTS",
+      "hypothesis": "Default DesignParameters match FQHelp Fig 5-117 and Fig 5-119.",
+      "tolerance": {
+        "absolute": 1e-9,
+        "rationale": "Exact configuration defaults read directly from FQHelp screenshots."
+      },
+      "expected_defaults": {
+        "max_zone_pipe_velocity_ms": 2.0,
+        "max_mainline_pipe_velocity_ms": 1.5,
+        "max_velocity_iterations": 1000,
+        "mainline_analysis_factor": 0.001
+      },
+      "tie_break_order": [
+        "lowest_effective_unit_price",
+        "lowest_sufficient_allowable_pressure_class",
+        "stable_catalog_id"
+      ]
+    },
+    {
+      "id": "REF-VER-06",
+      "decision": "DEC-09",
+      "status": "DOCUMENT_VERIFIED",
+      "source": "FQHelp §2.4.9 (lines 4088-4095) and §6.12.3 DES 602 (lines 27594-27600)",
+      "hypothesis": "When upstream head < setPressureM + minLossM, emit DES 602 warning and leave pressures throughout the zone unadjusted (downstreamHeadM = upstreamHeadM, headlossM = 0.0).",
+      "tolerance": {
+        "absolute_m": 0.01,
+        "rationale": "Exact match to FQHelp DES 602 documented behavior."
+      },
+      "samples": [
+        { "kind": "regulating_normal", "upstream_head_m": 40.0, "set_pressure_m": 25.0, "flow_m3h": 5.0, "k": 0.02, "n": 2.0, "c": 0.5, "expected_passive": false, "expected_downstream_head_m": 25.0, "reference_output_m": 25.0 },
+        { "kind": "exact_threshold", "upstream_head_m": 26.0, "set_pressure_m": 25.0, "flow_m3h": 5.0, "k": 0.02, "n": 2.0, "c": 0.5, "expected_passive": false, "expected_downstream_head_m": 25.0, "reference_output_m": 25.0 },
+        { "kind": "under_pressurized_des602", "upstream_head_m": 20.0, "set_pressure_m": 25.0, "flow_m3h": 5.0, "k": 0.02, "n": 2.0, "c": 0.5, "expected_passive": true, "expected_warning": "DES 602", "expected_downstream_head_m": 20.0, "reference_output_m": 20.0 },
+        { "kind": "zero_flow_threshold", "upstream_head_m": 25.5, "set_pressure_m": 25.0, "flow_m3h": 0.0, "k": 0.02, "n": 2.0, "c": 0.5, "expected_passive": false, "expected_downstream_head_m": 25.0, "reference_output_m": 25.0 }
+      ]
+    },
+    {
+      "id": "REF-VAR-01",
+      "decision": "DEC-05",
+      "status": "DOCUMENT_VERIFIED",
+      "source": "IRRICAD Standalone Tutorials Fig 4-2 (page_0016_fig_01.png), Fig 4-10 (page_0023_fig_01.png), and text lines 2017-2019 / 2191-2193",
+      "hypothesis": "Outlet Variation (%) = (Max - Min) / Max * 100. Returns 0.0 for uniform zero, negative max, min > max, or non-finite values.",
+      "tolerance": {
+        "absolute_pct": 0.05,
+        "rationale": "Matches 0.01% rounding in Tutorial Design Summary screenshots."
+      },
+      "samples": [
+        { "kind": "tutorial_fig_4_2_pressure", "min_m": 44.77, "max_m": 55.07, "reference_output_pct": 18.70 },
+        { "kind": "tutorial_fig_4_2_flow", "min_gph": 425.17, "max_gph": 469.93, "reference_output_pct": 9.52 },
+        { "kind": "tutorial_fig_4_10_pressure", "min_psi": 26.64, "max_psi": 30.27, "reference_output_pct": 11.99 },
+        { "kind": "uniform_zero", "min": 0.0, "max": 0.0, "reference_output_pct": 0.0 }
+      ]
+    }
+  ]
+}

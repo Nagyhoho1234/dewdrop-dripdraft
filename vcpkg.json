@@ -1,0 +1,49 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "irrigation-app",
+  "version": "1.0.0",
+  "description": "Irrigation CAD and hydraulic design desktop application",
+  "license": "GPL-3.0-or-later",
+  "builtin-baseline": "58950f88544e4637524dbd6a01d0317cf4cb77fc",
+  "dependencies": [
+    "nlohmann-json",
+    {
+      "name": "sqlite3",
+      "default-features": false,
+      "features": [
+        "json1",
+        "rtree",
+        "tool"
+      ]
+    },
+    {
+      "name": "libredwg",
+      "default-features": false,
+      "features": [
+        "tools"
+      ]
+    },
+    "libiconv"
+  ],
+  "overrides": [
+    {
+      "name": "nlohmann-json",
+      "version": "3.12.0",
+      "port-version": 2
+    },
+    {
+      "name": "sqlite3",
+      "version": "3.52.0"
+    },
+    {
+      "name": "libredwg",
+      "version": "0.13.3",
+      "port-version": 1
+    },
+    {
+      "name": "libiconv",
+      "version": "1.18",
+      "port-version": 3
+    }
+  ]
+}
